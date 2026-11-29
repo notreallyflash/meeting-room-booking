@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     test_database_url: str | None = None
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
 
+    # --- Authentication ---------------------------------------------------
+    # How long a login lasts before the employee must sign in again.
+    session_hours: int = Field(default=12, gt=0)
+    # Send the session cookie over HTTPS only. Turn off only for plain-HTTP local development.
+    session_cookie_secure: bool = True
+
     # --- Required room settings -----------------------------------------
     room_name: str = Field(min_length=1)
     office_timezone: str

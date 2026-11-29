@@ -2,7 +2,10 @@
 
 from collections.abc import AsyncIterator
 from functools import lru_cache
+from typing import Annotated
 
+from fastapi import Depends
+from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -13,9 +16,20 @@ from sqlalchemy.orm import DeclarativeBase
 
 from app.config import get_settings
 
+# Predictable constraint names, so migrations can refer to them later.
+NAMING_CONVENTION = {
+    "ix": "ix_%(table_name)s_%(column_0_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
 
 class Base(DeclarativeBase):
     """All ORM models inherit from this; Alembic reads Base.metadata."""
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
 @lru_cache
@@ -32,3 +46,6 @@ async def get_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency that yields one session per request."""
     async with get_sessionmaker()() as session:
         yield session
+
+
+DbSession = Annotated[AsyncSession, Depends(get_session)]
