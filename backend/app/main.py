@@ -3,7 +3,7 @@
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, health
+from app.api import auth, availability, bookings, health
 from app.config import get_settings
 
 
@@ -22,6 +22,8 @@ def create_app() -> FastAPI:
     api = APIRouter(prefix="/api/v1")
     api.include_router(health.router)
     api.include_router(auth.router)
+    api.include_router(availability.router)
+    api.include_router(bookings.router)
     app.include_router(api)
     return app
 

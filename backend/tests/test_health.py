@@ -27,7 +27,7 @@ async def test_health_reports_unavailable_database() -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
             response = await http.get("/api/v1/health")
     finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides.pop(get_session, None)
         await dead_engine.dispose()
 
     assert response.status_code == 200

@@ -1,18 +1,29 @@
-"""ORM models. Bookings arrive in Phase 2.
+"""ORM models.
 
 Alembic imports this module so that every model is registered on Base.metadata.
 """
 
 import uuid
 from datetime import datetime
+from enum import StrEnum
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, Text, func, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
-__all__ = ["AuthSession", "Base", "Employee"]
+__all__ = ["AuthSession", "Base", "Booking", "BookingStatus", "Employee"]
 
 
 class Employee(Base):
@@ -67,3 +78,60 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class BookingStatus(StrEnum):
+    CONFIRMED = "confirmed"
+    CANCELLED = "cancelled"
+
+
+TITLE_MAX_LENGTH = 200
+
+
+class Booking(Base):
+    """A reservation of the meeting room for the half-open interval [start_at, end_at).
+
+    There is one room, so there is no room column. Times are stored in UTC.
+    Cancelling sets status to 'cancelled'; rows are never deleted.
+    """
+
+    __tablename__ = "bookings"
+    __table_args__ = (
+        CheckConstraint("end_at > start_at", name="end_after_start"),
+        CheckConstraint("status IN ('confirmed', 'cancelled')", name="status_valid"),
+        CheckConstraint(
+            f"char_length(btrim(title)) BETWEEN 1 AND {TITLE_MAX_LENGTH}", name="title_not_blank"
+        ),
+        # The guarantee that the room is never double-booked. PostgreSQL rejects
+        # any confirmed booking whose time range overlaps another confirmed one,
+        # even when two requests arrive at the same moment. '[)' makes the range
+        # half-open, so one booking may end exactly when the next begins, and the
+        # WHERE clause means a cancelled booking no longer blocks its slot.
+        ExcludeConstraint(
+            (text("tstzrange(start_at, end_at, '[)')"), "&&"),
+            where=text("status = 'confirmed'"),
+            using="gist",
+            name="ex_bookings_no_overlap",
+        ),
+        Index("ix_bookings_employee_id_start_at", "employee_id", "start_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    # RESTRICT: booking history must not vanish with an employee; deactivate instead.
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
+    title: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(
+        Text, server_default=text("'confirmed'"), default=BookingStatus.CONFIRMED
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

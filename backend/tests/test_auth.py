@@ -2,16 +2,14 @@
 
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.sessions import COOKIE_NAME
-from app.config import get_settings
 from app.main import app
 from app.models import AuthSession, Employee
-from tests.conftest import TEST_PASSWORD, EmployeeFactory
+from tests.conftest import TEST_PASSWORD, EmployeeFactory, SettingsSetter
 
 LOGIN = "/api/v1/auth/login"
 LOGOUT = "/api/v1/auth/logout"
@@ -55,17 +53,12 @@ async def test_login_sets_a_hardened_session_cookie(
 
 
 async def test_secure_flag_and_lifetime_follow_configuration(
-    client: AsyncClient, make_employee: EmployeeFactory, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, make_employee: EmployeeFactory, use_settings: SettingsSetter
 ) -> None:
     await make_employee()
-    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
-    monkeypatch.setenv("SESSION_HOURS", "1")
-    get_settings.cache_clear()
-    try:
-        response = await client.post(LOGIN, json=CREDENTIALS)
-    finally:
-        monkeypatch.undo()
-        get_settings.cache_clear()
+    use_settings(session_cookie_secure=False, session_hours=1)
+
+    response = await client.post(LOGIN, json=CREDENTIALS)
 
     cookie = response.headers["set-cookie"]
     assert "Secure" not in cookie

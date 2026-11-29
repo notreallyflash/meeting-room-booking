@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.auth import password_login, sessions
 from app.auth.dependencies import CurrentEmployee
 from app.auth.passwords import MAX_PASSWORD_LENGTH
-from app.config import get_settings
+from app.config import AppSettings
 from app.db import DbSession
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -30,8 +30,9 @@ class EmployeeOut(BaseModel):
 
 
 @router.post("/login")
-async def login(body: LoginRequest, response: Response, db: DbSession) -> EmployeeOut:
-    settings = get_settings()
+async def login(
+    body: LoginRequest, response: Response, db: DbSession, settings: AppSettings
+) -> EmployeeOut:
     employee = await password_login.authenticate(db, body.email, body.password)
     if employee is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
@@ -56,6 +57,7 @@ async def login(body: LoginRequest, response: Response, db: DbSession) -> Employ
 async def logout(
     response: Response,
     db: DbSession,
+    settings: AppSettings,
     token: Annotated[
         str | None, Cookie(alias=sessions.COOKIE_NAME, include_in_schema=False)
     ] = None,
@@ -68,7 +70,7 @@ async def logout(
         sessions.COOKIE_NAME,
         path="/",
         httponly=True,
-        secure=get_settings().session_cookie_secure,
+        secure=settings.session_cookie_secure,
         samesite="lax",
     )
 

@@ -3,7 +3,7 @@
 Internal booking system for the single HQ meeting room.
 React (Vite, TypeScript) frontend, FastAPI backend, PostgreSQL database.
 
-**Status:** Phase 1 (employee authentication) complete. No booking features yet.
+**Status:** Phase 2 (booking API) complete. The web interface comes in Phase 3.
 
 ## Prerequisites
 
@@ -128,6 +128,111 @@ without changing what already exists:
 An SSO login would be a new module that identifies the employee and then calls
 `sessions.create_session`, plus a table linking employees to their provider identity.
 
+## Booking API
+
+All booking endpoints require a signed-in employee (the session cookie from login).
+
+| Method | Path | Purpose | Responses |
+|---|---|---|---|
+| GET | `/api/v1/availability?date=YYYY-MM-DD` | One day's bookings and free/booked intervals | `200`, `422` bad date |
+| POST | `/api/v1/bookings` | Book the room | `201`, `409` time taken, `422` invalid |
+| GET | `/api/v1/bookings/mine?scope=upcoming\|past` | Your own bookings | `200` |
+| GET | `/api/v1/bookings/{id}` | One of your bookings | `200`, `404` |
+| DELETE | `/api/v1/bookings/{id}` | Cancel one of your bookings | `200`, `404`, `409` already ended |
+
+### Times
+
+- Send times with a UTC offset, for example `2026-12-06T10:00:00+03:00` or
+  `2026-12-06T07:00:00Z`. A time without an offset is refused.
+- Times are stored in UTC and returned in the office time zone (`+03:00` for Asia/Kuwait).
+- A booking covers `[start_at, end_at)`: it includes its start and excludes its end, so
+  one booking can end at 11:00 and the next can start at 11:00.
+- The `date` in the availability request is a calendar day in the office time zone.
+
+### Availability
+
+```
+GET /api/v1/availability?date=2026-12-06
+```
+
+```json
+{
+  "date": "2026-12-06",
+  "timezone": "Asia/Kuwait",
+  "room_name": "HQ Meeting Room",
+  "slot_minutes": 30,
+  "is_working_day": true,
+  "window": { "start_at": "2026-12-06T00:00:00+03:00", "end_at": "2026-12-07T00:00:00+03:00" },
+  "bookings": [
+    { "id": "…", "title": "Team sync", "start_at": "2026-12-06T10:00:00+03:00",
+      "end_at": "2026-12-06T11:00:00+03:00", "booked_by": "Test Employee One", "is_mine": true }
+  ],
+  "intervals": [
+    { "start_at": "2026-12-06T00:00:00+03:00", "end_at": "2026-12-06T10:00:00+03:00", "status": "free", "booking_id": null },
+    { "start_at": "2026-12-06T10:00:00+03:00", "end_at": "2026-12-06T11:00:00+03:00", "status": "booked", "booking_id": "…" },
+    { "start_at": "2026-12-06T11:00:00+03:00", "end_at": "2026-12-07T00:00:00+03:00", "status": "free", "booking_id": null }
+  ]
+}
+```
+
+- `window` is the bookable part of the day: office hours if configured, otherwise the
+  whole day. On a non-working day it is `null` and `intervals` is empty.
+- `bookings` lists every confirmed booking touching that day with its true start and
+  end, including one that began the previous day and runs past midnight.
+- `intervals` covers the window with alternating free and booked stretches, clipped to
+  the window.
+- Other employees see a booking's title, time and the booker's name. They do not see
+  the booker's email or the booking's description.
+
+### Create a booking
+
+```powershell
+'{"title": "Team sync", "description": "Optional notes", "start_at": "2026-12-06T10:00:00+03:00", "end_at": "2026-12-06T11:00:00+03:00"}' | Set-Content booking.json
+
+curl.exe -b cookies.txt -H "Content-Type: application/json" --data "@booking.json" http://127.0.0.1:8000/api/v1/bookings
+```
+
+- `title` is required (1 to 200 characters). `description` is optional (up to 2000).
+- The booking always belongs to the signed-in employee. Any other field, such as
+  `employee_id`, is refused with `422`.
+- `422` with a plain message is returned when the time is invalid: end not after start,
+  start in the past, off the slot grid, or outside a configured rule.
+- `409` is returned when the time overlaps a confirmed booking.
+
+### My bookings, details and cancelling
+
+```powershell
+curl.exe -b cookies.txt "http://127.0.0.1:8000/api/v1/bookings/mine"
+curl.exe -b cookies.txt "http://127.0.0.1:8000/api/v1/bookings/mine?scope=past"
+curl.exe -b cookies.txt http://127.0.0.1:8000/api/v1/bookings/<booking id>
+curl.exe -b cookies.txt -X DELETE http://127.0.0.1:8000/api/v1/bookings/<booking id>
+```
+
+- `scope=upcoming` (the default): confirmed bookings that have not ended yet, soonest first.
+- `scope=past`: bookings that have ended, plus cancelled ones, most recent first. Each
+  shows its `status`. Every booking appears in exactly one of the two lists.
+- `limit` (default 100, maximum 200) caps the number returned.
+- A booking that does not exist and a booking that belongs to someone else both return
+  the same `404`, so nothing is revealed about other people's bookings.
+- Cancelling keeps the record and sets `status` to `cancelled`; the time becomes free
+  at once. Cancelling an already cancelled booking returns `200` and changes nothing.
+  A booking that has already ended cannot be cancelled (`409`).
+
+### How double-booking is prevented
+
+The database itself refuses overlapping confirmed bookings, through this constraint on
+the `bookings` table:
+
+```sql
+EXCLUDE USING gist (tstzrange(start_at, end_at, '[)') WITH &&) WHERE (status = 'confirmed')
+```
+
+It holds even if two people submit the same slot at the same instant, and even for
+changes made outside the application. The API also checks for overlaps first so it can
+answer with a clear `409`, but the constraint is the guarantee. No PostgreSQL extension
+is required: `btree_gist` would only be needed if the constraint also compared a plain
+column such as a room id, and there is a single room.
+
 ## Tests and checks
 
 ```powershell
@@ -163,7 +268,26 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `MAX_BOOKING_MINUTES` | no | Longest single booking |
 | `MAX_ADVANCE_DAYS` | no | How far ahead bookings are allowed |
 
-An optional rule that is unset is not enforced. The API refuses to start if a value is invalid.
+The API refuses to start if a value is invalid. Restart it after changing `.env`.
+
+### Booking policies awaiting confirmation
+
+The last four settings are company policy, and **none has been confirmed by the
+supervisor yet**. The application has no built-in policy: a rule that is unset is not
+enforced.
+
+| Rule | While unset | Once set |
+|---|---|---|
+| Office hours | Any time of day is bookable, including across midnight | A booking must fit within the hours on a single day |
+| Working days | Every day is bookable | Every day a booking touches must be a working day |
+| Maximum duration | A booking can be any length | Longer bookings are refused |
+| Advance limit | Any future date is bookable | Start date must be within that many days of today |
+
+Setting a rule later does not alter or remove bookings that already exist. A booking
+made outside newly configured office hours still appears in that day's `bookings`.
+
+Two rules always apply and are not policy: a booking cannot start in the past, and it
+must start and end on a `SLOT_MINUTES` boundary.
 
 ## Database migrations
 
@@ -180,6 +304,7 @@ cd backend
 | Revision | Creates |
 |---|---|
 | `0001` | `employees` and `auth_sessions` tables |
+| `0002` | `bookings` table with the overlap exclusion constraint (no extension needed) |
 
 ## Layout
 
