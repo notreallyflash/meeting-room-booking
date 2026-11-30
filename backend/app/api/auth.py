@@ -4,10 +4,10 @@ import uuid
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.auth import password_login, sessions
+from app.auth import password_login, sessions, throttle
 from app.auth.dependencies import CurrentEmployee
 from app.auth.passwords import MAX_PASSWORD_LENGTH
 from app.config import AppSettings
@@ -29,14 +29,50 @@ class EmployeeOut(BaseModel):
     email: str
 
 
-@router.post("/login")
+@router.post(
+    "/login",
+    responses={
+        status.HTTP_429_TOO_MANY_REQUESTS: {"description": "Too many failed attempts"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Too many sign-ins in progress"},
+    },
+)
 async def login(
-    body: LoginRequest, response: Response, db: DbSession, settings: AppSettings
+    body: LoginRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: AppSettings,
 ) -> EmployeeOut:
-    employee = await password_login.authenticate(db, body.email, body.password)
+    # 1. Count the attempt (shared across processes) before any password hashing.
+    ip = throttle.client_ip(request, settings.trusted_proxies)
+    reservation = await throttle.reserve_attempt(db, settings, ip=ip, email=body.email)
+    await db.commit()
+    if reservation.throttled:
+        # Same answer whether or not the email belongs to an employee.
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many sign-in attempts. Please wait and try again.",
+            headers={"Retry-After": str(reservation.retry_after)},
+        )
+
+    # 2. Check the password (bounded Argon2 concurrency, no connection held).
+    gate = password_login.hash_gate(settings.login_hash_concurrency, settings.login_hash_queue)
+    try:
+        employee = await password_login.authenticate(db, body.email, body.password, gate)
+    except password_login.HashingBusy:
+        await throttle.refund_attempt(db, reservation)  # never tried
+        await db.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Too many sign-ins are in progress. Please try again in a moment.",
+            headers={"Retry-After": "1"},
+        ) from None
     if employee is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
 
+    # 3. Success: give the attempt back and start the session, while the employee
+    #    row is still locked by authenticate().
+    await throttle.refund_attempt(db, reservation)
     lifetime = timedelta(hours=settings.session_hours)
     token = await sessions.create_session(db, employee, lifetime)
     await db.commit()

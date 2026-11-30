@@ -1,5 +1,6 @@
 """Settings validation. Each test builds Settings directly, ignoring the .env file."""
 
+import secrets
 from datetime import time
 
 import pytest
@@ -95,6 +96,30 @@ def test_empty_environment_value_counts_as_unset(monkeypatch: pytest.MonkeyPatch
 def test_invalid_settings_are_rejected(overrides: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         make(**overrides)
+
+
+def test_throttle_secret_has_no_default_and_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOGIN_THROTTLE_HASH_SECRET", raising=False)
+    assert make().login_throttle_hash_secret is None  # the API refuses to start like this
+
+    secret = secrets.token_urlsafe(48)
+    monkeypatch.setenv("LOGIN_THROTTLE_HASH_SECRET", secret)
+    assert make().login_throttle_hash_secret.get_secret_value() == secret
+
+
+def test_throttle_secret_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = secrets.token_urlsafe(48)
+    settings = make(login_throttle_hash_secret=secret)
+
+    for shown in (repr(settings), str(settings), settings.model_dump_json()):
+        assert secret not in shown
+
+
+def test_short_throttle_secret_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        make(login_throttle_hash_secret="x" * 31)
 
 
 def test_required_settings_have_no_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

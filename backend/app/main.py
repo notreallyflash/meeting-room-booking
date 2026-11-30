@@ -1,5 +1,8 @@
 """FastAPI application entry point. Run with: uvicorn app.main:app --reload"""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,9 +10,23 @@ from app.api import auth, availability, bookings, health
 from app.config import get_settings
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Refuse to start the API without settings it cannot run safely without.
+
+    Checked here, when the server starts, rather than when settings load, so that
+    migrations and the seed script (which do not need it) still work without it.
+    """
+    if get_settings().login_throttle_hash_secret is None:
+        raise RuntimeError(
+            "LOGIN_THROTTLE_HASH_SECRET is not set. Add it to .env (see README, Login protection)."
+        )
+    yield
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title=f"{settings.room_name} booking API", version="0.1.0")
+    app = FastAPI(title=f"{settings.room_name} booking API", version="0.1.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,

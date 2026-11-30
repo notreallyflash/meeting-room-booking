@@ -1,0 +1,191 @@
+"""Login throttling: temporary limits on failed sign-ins, shared by all API processes.
+
+Every attempt is counted twice: once for the source IP and once for the email
+address tried (whether or not that employee exists, so a 429 reveals nothing).
+The counters live in PostgreSQL, so every worker and instance using the same
+database shares them, and each is raised with a single atomic upsert before any
+password hashing happens. Under concurrent requests exactly the allowed number
+get through; a throttled request never reaches Argon2.
+
+A successful login gives its attempt back, so in effect only failures count and
+an office full of employees behind one IP is not throttled by its own logins.
+
+Counters use a fixed window: the first attempt starts it, and once it has passed
+the next attempt starts a new one at 1. Nothing is ever locked permanently.
+
+Only an HMAC-SHA256 of "ip:<address>" or "account:<email>" is stored, keyed with
+LOGIN_THROTTLE_HASH_SECRET, and expired rows are deleted. Without the secret, a
+database dump cannot be used to test guessed emails or addresses offline.
+
+A refund matches both the key and the exact window its reservation was made in,
+so a reservation from a window that has since expired can never decrement the
+counter of a newer window.
+"""
+
+import hashlib
+import hmac
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+
+from sqlalchemy import Interval, and_, case, delete, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
+
+from app.auth.password_login import normalize_email
+from app.config import Settings
+from app.models import LoginThrottle
+
+TrustedProxies = Sequence[IPv4Network | IPv6Network]
+
+
+class ThrottleNotConfigured(RuntimeError):
+    """LOGIN_THROTTLE_HASH_SECRET is not set."""
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """The counters one attempt was charged to, each with the window it was charged in."""
+
+    counters: tuple[tuple[str, datetime], ...] = field(default=())
+    retry_after: int | None = None  # set when a limit is exceeded: seconds to wait
+
+    @property
+    def throttled(self) -> bool:
+        return self.retry_after is not None
+
+
+def client_ip(request: Request, trusted_proxies: TrustedProxies) -> str:
+    """The address to throttle: the connecting peer, unless it is a trusted proxy.
+
+    X-Forwarded-For is only read when the direct peer is a configured trusted
+    proxy. The header is then walked from the right (the entries added by our
+    own proxies) to the first address that is not a trusted proxy; anything to
+    its left was supplied by the client and is ignored.
+    """
+    peer = request.client.host if request.client else ""
+    if not _is_trusted(peer, trusted_proxies):
+        return peer
+    hops = [
+        hop.strip()
+        for header in request.headers.getlist("x-forwarded-for")
+        for hop in header.split(",")
+        if hop.strip()
+    ]
+    for hop in reversed(hops):
+        if not _is_trusted(hop, trusted_proxies):
+            return hop if _is_ip(hop) else peer  # a malformed hop is not believed
+    return peer
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_trusted(value: str, trusted_proxies: TrustedProxies) -> bool:
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in trusted_proxies)
+
+
+def _ip_key(ip: str) -> str:
+    try:
+        address = ip_address(ip)
+    except ValueError:
+        return f"ip:{ip}"
+    if address.version == 6:
+        # One host usually controls a whole /64, so count the block, not the address.
+        return f"ip:{ip_network(f'{address}/64', strict=False)}"
+    return f"ip:{address}"
+
+
+def _hash(key: str, settings: Settings) -> str:
+    secret = settings.login_throttle_hash_secret
+    if secret is None:
+        raise ThrottleNotConfigured("LOGIN_THROTTLE_HASH_SECRET is not set")
+    return hmac.new(secret.get_secret_value().encode(), key.encode(), hashlib.sha256).hexdigest()
+
+
+def _keys(ip: str, email: str, settings: Settings) -> list[tuple[str, int]]:
+    """(key hash, failure limit) pairs. The order is fixed so locks are always taken alike."""
+    return [
+        (_hash(_ip_key(ip), settings), settings.login_max_failures_per_ip),
+        (
+            _hash(f"account:{normalize_email(email)}", settings),
+            settings.login_max_failures_per_account,
+        ),
+    ]
+
+
+async def reserve_attempt(
+    db: AsyncSession, settings: Settings, *, ip: str, email: str
+) -> Reservation:
+    """Count this attempt against the IP and the email, and say whether it may go ahead.
+
+    The caller must commit straight away, before any slow work, so that other
+    processes see the reservation. Keep the returned Reservation to refund it.
+    """
+    window = literal(timedelta(seconds=settings.login_rate_window_seconds), Interval())
+    expired = LoginThrottle.window_start <= func.now() - window
+    retry_after = None
+    counters: list[tuple[str, datetime]] = []
+    for key_hash, limit in _keys(ip, email, settings):
+        upsert = (
+            insert(LoginThrottle)
+            .values(key_hash=key_hash, window_start=func.now(), attempts=1)
+            .on_conflict_do_update(
+                index_elements=[LoginThrottle.key_hash],
+                set_={
+                    # Capped, so a client that keeps hammering cannot overflow the column.
+                    "attempts": case(
+                        (expired, 1), else_=func.least(LoginThrottle.attempts + 1, 1_000_000)
+                    ),
+                    "window_start": case((expired, func.now()), else_=LoginThrottle.window_start),
+                },
+            )
+            .returning(
+                LoginThrottle.attempts,
+                LoginThrottle.window_start,
+                func.ceil(func.extract("epoch", LoginThrottle.window_start + window - func.now())),
+            )
+        )
+        attempts, window_start, seconds_left = (await db.execute(upsert)).one()
+        counters.append((key_hash, window_start))
+        if attempts > limit:
+            wait = max(1, int(seconds_left))
+            retry_after = max(retry_after or 0, wait)
+
+    # Housekeeping: drop expired counters. SKIP LOCKED means this never waits for,
+    # or deadlocks with, another request that is updating one of them.
+    expired_keys = select(LoginThrottle.key_hash).where(expired).with_for_update(skip_locked=True)
+    await db.execute(delete(LoginThrottle).where(LoginThrottle.key_hash.in_(expired_keys)))
+    return Reservation(counters=tuple(counters), retry_after=retry_after)
+
+
+async def refund_attempt(db: AsyncSession, reservation: Reservation) -> None:
+    """Give a reservation back: the login succeeded, or was never tried.
+
+    Only counters still in the window the reservation was made in are touched.
+    If a window has since expired and a new one started, that counter is left alone.
+    """
+    if not reservation.counters:
+        return
+    same_window = or_(
+        *(
+            and_(LoginThrottle.key_hash == key_hash, LoginThrottle.window_start == window_start)
+            for key_hash, window_start in reservation.counters
+        )
+    )
+    await db.execute(
+        update(LoginThrottle)
+        .where(same_window)
+        .values(attempts=func.greatest(LoginThrottle.attempts - 1, 0))
+    )

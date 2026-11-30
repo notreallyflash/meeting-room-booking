@@ -8,6 +8,7 @@ runs with the fixed settings from make_settings() unless a test changes them
 through the use_settings fixture.
 """
 
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -30,6 +31,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 # Fake credentials used only inside the test database.
 TEST_PASSWORD = "correct-horse-battery-staple"
+# A fresh random throttle key for each test run (never a fixed value).
+TEST_THROTTLE_SECRET = secrets.token_urlsafe(48)
 
 KUWAIT = ZoneInfo("Asia/Kuwait")
 
@@ -56,6 +59,7 @@ def make_settings(**overrides: object) -> Settings:
         "working_days": None,
         "max_booking_minutes": None,
         "max_advance_days": None,
+        "login_throttle_hash_secret": TEST_THROTTLE_SECRET,
     }
     return Settings(_env_file=None, **{**values, **overrides})
 
@@ -121,7 +125,7 @@ async def engine(test_database_url: str, migrated_database: None) -> AsyncIterat
     engine = create_async_engine(test_database_url, pool_size=20)
     yield engine
     async with engine.begin() as connection:  # leave no rows behind for the next test
-        await connection.execute(text("TRUNCATE employees CASCADE"))
+        await connection.execute(text("TRUNCATE employees, login_throttles CASCADE"))
     await engine.dispose()
 
 

@@ -18,6 +18,9 @@ Run from the project root, in PowerShell.
 ```powershell
 # 1. Configuration
 Copy-Item .env.example .env
+# Then add a random login-throttle key to .env (see Login protection). This prints
+# a new value for you to paste in as LOGIN_THROTTLE_HASH_SECRET=...:
+py -3.13 -c "import secrets; print(secrets.token_urlsafe(48))"
 
 # 2. Database
 docker compose up -d --wait
@@ -42,7 +45,7 @@ Use two terminals.
 ```powershell
 # Terminal 1: API on http://localhost:8000 (docs at /docs)
 cd backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --no-proxy-headers
 
 # Terminal 2: web app on http://localhost:5173
 cd frontend
@@ -116,6 +119,66 @@ Notes:
   `false` in your `.env`.
 - To require a signed-in employee on a new route, add a parameter of type
   `CurrentEmployee` (from `app.auth.dependencies`).
+
+### Login protection
+
+Failed sign-ins are throttled temporarily, and password checking is capped so that a
+flood of login attempts cannot exhaust the server. The defaults below are provisional
+technical safeguards, not approved policy; change them in `.env` (restart the API).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LOGIN_RATE_WINDOW_SECONDS` | `900` | Length of a counting window (15 minutes) |
+| `LOGIN_MAX_FAILURES_PER_ACCOUNT` | `10` | Failed attempts per email address per window |
+| `LOGIN_MAX_FAILURES_PER_IP` | `50` | Failed attempts per source address per window |
+| `LOGIN_HASH_CONCURRENCY` | `4` | Password checks running at once, per API process |
+| `LOGIN_HASH_QUEUE` | `32` | Further password checks allowed to wait, per API process |
+| `TRUSTED_PROXIES` | empty | Reverse proxies (IPs/CIDRs) whose `X-Forwarded-For` is believed |
+| `LOGIN_THROTTLE_HASH_SECRET` | **none; required** | Key for hashing emails and addresses in the throttle table |
+
+- Every attempt is counted for the source address and for the email address tried,
+  whether or not that employee exists. Over either limit, login answers `429` with a
+  `Retry-After` header and does not check the password, even a correct one. The answer
+  is the same for unknown and existing emails.
+- A successful login does not count, so colleagues sharing one office address are not
+  throttled by each other's sign-ins. Counters reset when their window passes; nothing
+  is ever locked permanently.
+- Trade-off: someone who knows an employee's email can deliberately use up that
+  account's failures and delay that employee's sign-in for up to one window. The
+  per-account limit is set fairly high (10) to make accidental throttling unlikely.
+- Counters are stored in PostgreSQL (`login_throttles`), so they are shared by every
+  API process and instance that uses the same database. Only HMAC-SHA256 values of
+  the address and email are stored (keyed with `LOGIN_THROTTLE_HASH_SECRET`). Expired
+  counters are deleted during later login requests: each login attempt also removes
+  any counters whose window has passed. There is no scheduled cleanup task, so expired
+  rows remain until the next login attempt. A refund for a successful login only
+  touches the counter window it was charged in, never a newer one.
+- The password-check limit is per process: with N worker processes, up to
+  N × `LOGIN_HASH_CONCURRENCY` checks can run in total. Beyond the queue, login answers
+  `503` with `Retry-After: 1`. Each check uses about 64 MiB, so size this to the host.
+- IPv6 clients are counted per /64 block, because one host usually controls a whole /64.
+
+**The throttle key.** `LOGIN_THROTTLE_HASH_SECRET` keys the HMAC that hides emails and
+addresses in `login_throttles`, so a copy of the database cannot be used to check guessed
+emails offline. There is no default: the API refuses to start without it (migrations
+and the seed script do not need it). Use at least 32 random characters, for example from
+`secrets.token_urlsafe(48)` as in First-time setup, keep it out of version control like
+the rest of `.env`, and never print or log it. Every API process and instance that
+shares the database must use the same value, or each would keep its own counters and
+the limits would not add up. Changing it (for example after a leak) is safe: existing
+counters stop matching, so everyone starts again from zero. The old rows are no longer
+used and are deleted by the first login attempt after their window has passed (there
+is no scheduled cleanup task). The only effect is that anyone currently throttled is
+released early.
+
+**Source address and proxies.** By default the address of the direct connection is used
+and `X-Forwarded-For` is ignored, because any client can send that header. Behind a
+reverse proxy, list the proxy in `TRUSTED_PROXIES`; the client is then the rightmost
+`X-Forwarded-For` entry that is not itself a trusted proxy. Run uvicorn with
+`--no-proxy-headers` (as in the commands above): otherwise uvicorn itself rewrites the
+client address from that header for connections from `127.0.0.1`, before the
+application sees it, and `TRUSTED_PROXIES` would no longer be the only setting that
+decides which proxies are believed.
 
 ### Adding single sign-on later
 
@@ -262,6 +325,8 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `TEST_DATABASE_URL` | for tests | Database used by the test suite |
 | `SESSION_HOURS` | no | Hours a login lasts (default 12) |
 | `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`) |
+| `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |
+| `LOGIN_*`, `TRUSTED_PROXIES` | no | Login throttling and proxy trust (see Login protection) |
 | `ROOM_NAME` | yes | Display name of the room |
 | `OFFICE_TIMEZONE` | yes | IANA time zone, e.g. `Asia/Kuwait` |
 | `SLOT_MINUTES` | yes | Slot length; must divide 24 hours evenly |
@@ -313,6 +378,7 @@ cd backend
 | `0001` | `employees` and `auth_sessions` tables |
 | `0002` | `bookings` table with the overlap exclusion constraint (no extension needed) |
 | `0003` | Trigger that deletes an employee's sessions when `is_active` changes |
+| `0004` | `login_throttles` table for login rate limiting |
 
 ## Layout
 

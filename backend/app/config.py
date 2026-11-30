@@ -6,12 +6,13 @@ policy is hardcoded here: values come from configuration only.
 
 from datetime import time
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Annotated, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -43,6 +44,23 @@ class Settings(BaseSettings):
     # Send the session cookie over HTTPS only. Turn off only for plain-HTTP local development.
     session_cookie_secure: bool = True
 
+    # --- Login protection (technical defaults; see README "Login protection") ---
+    # Failed sign-ins allowed per window, counted separately for the source IP and
+    # for the email address tried. Counters are shared through the database.
+    login_rate_window_seconds: int = Field(default=900, gt=0)
+    login_max_failures_per_account: int = Field(default=10, gt=0)
+    login_max_failures_per_ip: int = Field(default=50, gt=0)
+    # Argon2 checks running at once in each API process, and how many more may wait.
+    login_hash_concurrency: int = Field(default=4, gt=0)
+    login_hash_queue: int = Field(default=32, ge=0)
+    # Reverse proxies whose X-Forwarded-For header is believed (IPs or CIDR ranges).
+    # Empty: the header is ignored and the connecting address is the client.
+    trusted_proxies: Annotated[list[IPv4Network | IPv6Network], NoDecode] = []
+    # Key for the HMAC that hides emails and addresses in login_throttles. Required to
+    # run the API (checked at startup); must be the same for every API process that
+    # shares the database. There is deliberately no default.
+    login_throttle_hash_secret: SecretStr | None = Field(default=None, min_length=32)
+
     # --- Required room settings -----------------------------------------
     room_name: str = Field(min_length=1)
     office_timezone: str
@@ -66,6 +84,18 @@ class Settings(BaseSettings):
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_proxies(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = [item.strip() for item in value.split(",") if item.strip()]
+        if isinstance(value, list):
+            try:
+                return [ip_network(item, strict=False) for item in value]
+            except ValueError as exc:
+                raise ValueError(f"TRUSTED_PROXIES: {exc}") from exc
         return value
 
     @field_validator("working_days", mode="before")

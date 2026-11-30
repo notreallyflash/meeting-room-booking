@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     func,
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
-__all__ = ["AuthSession", "Base", "Booking", "BookingStatus", "Employee"]
+__all__ = ["AuthSession", "Base", "Booking", "BookingStatus", "Employee", "LoginThrottle"]
 
 
 class Employee(Base):
@@ -78,6 +79,21 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class LoginThrottle(Base):
+    """A login-attempt counter for one source IP or one email address.
+
+    Kept in the database so every API process shares it. Only an HMAC-SHA256 of
+    the key is stored (never the IP or email itself; see app/auth/throttle.py), and
+    rows disappear once their window has passed.
+    """
+
+    __tablename__ = "login_throttles"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    attempts: Mapped[int] = mapped_column(Integer)
 
 
 class BookingStatus(StrEnum):
