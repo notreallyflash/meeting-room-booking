@@ -2,17 +2,19 @@
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app import seed
 from app.auth import password_login, sessions
 from app.auth.passwords import verify_password
 from app.auth.sessions import COOKIE_NAME
+from app.db import get_session
 from app.main import app
 from app.models import AuthSession, Employee
 from tests.conftest import TEST_PASSWORD, ClientFactory, EmployeeFactory, SettingsSetter
@@ -317,6 +319,111 @@ async def test_password_rehash_on_login_keeps_other_devices_signed_in(
     assert verify_password(TEST_PASSWORD, stored_hash)
     assert (await first_device.get(ME)).status_code == 200
     assert await count_sessions(db) == 2
+
+
+# --- No database connection held during Argon2 ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("credentials", "expected_status"),
+    [
+        (CREDENTIALS, 200),
+        ({"email": EMAIL, "password": "not-the-right-password"}, 401),
+        ({"email": "nobody@example.com", "password": TEST_PASSWORD}, 401),
+    ],
+    ids=["correct-password", "wrong-password", "unknown-email"],
+)
+async def test_login_holds_no_database_connection_while_hashing(
+    client: AsyncClient,
+    make_employee: EmployeeFactory,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    credentials: dict[str, str],
+    expected_status: int,
+) -> None:
+    await make_employee()
+    pool = engine.sync_engine.pool
+    checked_out_while_hashing: list[int] = []
+    real_verify = password_login.verify_password
+
+    def recording_verify(password: str, password_hash: str) -> bool:
+        checked_out_while_hashing.append(pool.checkedout())
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(password_login, "verify_password", recording_verify)
+
+    response = await client.post(LOGIN, json=credentials)
+
+    assert response.status_code == expected_status
+    assert checked_out_while_hashing == [0]
+    if expected_status == 401:
+        assert response.json() == INVALID  # same generic answer either way
+
+
+async def test_login_rehash_also_runs_without_a_database_connection(
+    client: AsyncClient,
+    make_employee: EmployeeFactory,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await make_employee()
+    pool = engine.sync_engine.pool
+    checked_out_while_rehashing: list[int] = []
+    real_hash = password_login.hash_password
+
+    def recording_hash(password: str) -> str:
+        checked_out_while_rehashing.append(pool.checkedout())
+        return real_hash(password)
+
+    monkeypatch.setattr(password_login, "needs_rehash", lambda _hash: True)
+    monkeypatch.setattr(password_login, "hash_password", recording_hash)
+
+    assert (await client.post(LOGIN, json=CREDENTIALS)).status_code == 200
+    assert checked_out_while_rehashing == [0]
+
+
+async def test_a_slow_password_check_does_not_starve_other_requests(
+    test_database_url: str,
+    make_employee: EmployeeFactory,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a one-connection pool, a signed-in request still succeeds mid-login."""
+    employee = await make_employee()
+    token = await sessions.create_session(db, employee, timedelta(hours=1))
+    await db.commit()
+    one_connection = create_async_engine(
+        test_database_url, pool_size=1, max_overflow=0, pool_timeout=2
+    )
+
+    async def one_connection_session() -> AsyncIterator[AsyncSession]:
+        async with AsyncSession(one_connection, expire_on_commit=False) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = one_connection_session
+    checking, release = pause_password_check(monkeypatch)
+    try:
+        async with (
+            AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as browser,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://test",
+                cookies={COOKIE_NAME: token},
+            ) as signed_in,
+        ):
+            login = asyncio.create_task(browser.post(LOGIN, json=CREDENTIALS))
+            try:
+                assert await asyncio.to_thread(checking.wait, 10)  # login is mid-Argon2
+                me = await signed_in.get(ME)
+            finally:
+                release.set()
+                login_response = await asyncio.wait_for(login, 10)
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        await one_connection.dispose()
+
+    assert me.status_code == 200
+    assert login_response.status_code == 200
 
 
 # --- Concurrent login and password reset --------------------------------------
