@@ -1,0 +1,293 @@
+/**
+ * An in-memory stand-in for the backend, installed in place of `fetch`.
+ * It follows the real API contract (paths, status codes, response shapes,
+ * +03:00 timestamps) closely enough that the app cannot tell the difference.
+ */
+
+import { vi } from 'vitest'
+import type { Availability, Booking, Employee, Interval, ScheduledBooking } from '../api/types'
+
+export const LAYLA: Employee = {
+  id: '11111111-1111-4111-8111-111111111111',
+  full_name: 'Layla Test',
+  email: 'layla@example.com',
+}
+export const PASSWORD = 'correct-horse-battery'
+
+/** Tests run at 09:00 Kuwait time on Sunday 6 December 2026. */
+export const NOW = '2026-12-06T09:00:00+03:00'
+export const TODAY = '2026-12-06'
+
+interface StoredBooking extends Booking {
+  booked_by: string
+  mine: boolean
+}
+
+interface Call {
+  method: string
+  path: string
+  body: unknown
+  credentials: RequestCredentials | undefined
+}
+
+type Failure = { status: number; detail?: string } | 'network'
+
+/** Kuwait wall-clock time on a day, as the API writes it. */
+export function at(day: string, time: string): string {
+  return `${day}T${time}:00+03:00`
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function nextDay(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + 1)
+  return date.toISOString().slice(0, 10)
+}
+
+function inKuwait(epochMs: number): string {
+  return new Date(epochMs + 3 * 3_600_000).toISOString().replace('.000Z', '+03:00')
+}
+
+export function createFakeApi(options: { loggedIn?: boolean } = {}) {
+  let sequence = 0
+  const state = {
+    loggedIn: options.loggedIn ?? true,
+    bookings: [] as StoredBooking[],
+    /** Office hours as HH:MM, or null for a whole-day window. */
+    hours: { open: '08:00', close: '18:00' } as { open: string; close: string } | null,
+    nonWorkingDays: [] as string[],
+  }
+  const calls: Call[] = []
+  const failures = new Map<string, { failure: Failure; once: boolean }>()
+  const gates = new Map<string, Promise<void>>()
+
+  function addBooking(
+    fields: Pick<Booking, 'title' | 'start_at' | 'end_at'> &
+      Partial<Pick<StoredBooking, 'description' | 'status' | 'mine' | 'booked_by'>>,
+  ): StoredBooking {
+    sequence += 1
+    const mine = fields.mine ?? true
+    const booking: StoredBooking = {
+      id: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
+      title: fields.title,
+      description: fields.description ?? null,
+      start_at: fields.start_at,
+      end_at: fields.end_at,
+      status: fields.status ?? 'confirmed',
+      created_at: NOW,
+      updated_at: NOW,
+      mine,
+      booked_by: fields.booked_by ?? (mine ? LAYLA.full_name : 'Omar Test'),
+    }
+    state.bookings.push(booking)
+    return booking
+  }
+
+  function publicBooking(booking: StoredBooking): Booking {
+    return {
+      id: booking.id,
+      title: booking.title,
+      description: booking.description,
+      start_at: booking.start_at,
+      end_at: booking.end_at,
+      status: booking.status,
+      created_at: booking.created_at,
+      updated_at: booking.updated_at,
+    }
+  }
+
+  function overlaps(start: number, end: number): boolean {
+    return state.bookings.some(
+      (b) => b.status === 'confirmed' && Date.parse(b.start_at) < end && Date.parse(b.end_at) > start,
+    )
+  }
+
+  function availability(day: string): Availability {
+    const working = !state.nonWorkingDays.includes(day)
+    const dayStart = Date.parse(at(day, '00:00'))
+    const dayEnd = Date.parse(at(nextDay(day), '00:00'))
+    const window = !working
+      ? null
+      : state.hours
+        ? { start_at: at(day, state.hours.open), end_at: at(day, state.hours.close) }
+        : { start_at: at(day, '00:00'), end_at: at(nextDay(day), '00:00') }
+
+    const confirmed = state.bookings
+      .filter(
+        (b) =>
+          b.status === 'confirmed' &&
+          Date.parse(b.start_at) < dayEnd &&
+          Date.parse(b.end_at) > dayStart,
+      )
+      .sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at))
+
+    const intervals: Interval[] = []
+    if (window) {
+      const windowStart = Date.parse(window.start_at)
+      const windowEnd = Date.parse(window.end_at)
+      let cursor = windowStart
+      const push = (start: number, end: number, bookingId: string | null) =>
+        intervals.push({
+          start_at: inKuwait(start),
+          end_at: inKuwait(end),
+          status: bookingId ? 'booked' : 'free',
+          booking_id: bookingId,
+        })
+      for (const booking of confirmed) {
+        const start = Math.max(Date.parse(booking.start_at), windowStart)
+        const end = Math.min(Date.parse(booking.end_at), windowEnd)
+        if (start >= end) continue
+        if (start > cursor) push(cursor, start, null)
+        push(start, end, booking.id)
+        cursor = end
+      }
+      if (cursor < windowEnd) push(cursor, windowEnd, null)
+    }
+
+    return {
+      date: day,
+      timezone: 'Asia/Kuwait',
+      room_name: 'HQ Meeting Room',
+      slot_minutes: 30,
+      is_working_day: working,
+      window,
+      bookings: confirmed.map(
+        (b): ScheduledBooking => ({
+          id: b.id,
+          title: b.title,
+          start_at: b.start_at,
+          end_at: b.end_at,
+          booked_by: b.booked_by,
+          is_mine: b.mine,
+        }),
+      ),
+      intervals,
+    }
+  }
+
+  function route(method: string, path: string, query: URLSearchParams, body: unknown): Response {
+    if (method === 'POST' && path === '/auth/login') {
+      const { email, password } = body as { email: string; password: string }
+      if (email.toLowerCase() !== LAYLA.email || password !== PASSWORD) {
+        return json(401, { detail: 'Invalid email or password' })
+      }
+      state.loggedIn = true
+      return json(200, LAYLA)
+    }
+    if (method === 'POST' && path === '/auth/logout') {
+      state.loggedIn = false
+      return new Response(null, { status: 204 })
+    }
+    if (!state.loggedIn) return json(401, { detail: 'Not authenticated' })
+
+    if (method === 'GET' && path === '/auth/me') return json(200, LAYLA)
+    if (method === 'GET' && path === '/availability') {
+      return json(200, availability(query.get('date') ?? ''))
+    }
+    if (method === 'GET' && path === '/bookings/mine') {
+      const now = Date.now()
+      const own = state.bookings.filter((b) => b.mine)
+      const upcoming = query.get('scope') !== 'past'
+      const list = upcoming
+        ? own
+            .filter((b) => b.status === 'confirmed' && Date.parse(b.end_at) > now)
+            .sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at))
+        : own
+            .filter((b) => b.status === 'cancelled' || Date.parse(b.end_at) <= now)
+            .sort((a, b) => Date.parse(b.start_at) - Date.parse(a.start_at))
+      return json(200, list.map(publicBooking))
+    }
+    if (method === 'POST' && path === '/bookings') {
+      const request = body as { title: string; description?: string | null; start_at: string; end_at: string }
+      const start = Date.parse(request.start_at)
+      const end = Date.parse(request.end_at)
+      if (!(end > start)) return json(422, { detail: 'end_at must be after start_at.' })
+      if (start < Date.now()) return json(422, { detail: 'Bookings cannot start in the past.' })
+      if (overlaps(start, end)) {
+        return json(409, { detail: 'The room is already booked for some or all of that time.' })
+      }
+      const created = addBooking({
+        title: request.title,
+        description: request.description ?? null,
+        start_at: inKuwait(start),
+        end_at: inKuwait(end),
+      })
+      return json(201, publicBooking(created))
+    }
+    const match = path.match(/^\/bookings\/([0-9a-f-]+)$/)
+    if (match) {
+      const booking = state.bookings.find((b) => b.id === match[1] && b.mine)
+      if (!booking) return json(404, { detail: 'Booking not found' })
+      if (method === 'GET') return json(200, publicBooking(booking))
+      if (method === 'DELETE') {
+        if (booking.status === 'confirmed') {
+          if (Date.parse(booking.end_at) <= Date.now()) {
+            return json(409, {
+              detail: 'This booking has already ended and cannot be cancelled.',
+            })
+          }
+          booking.status = 'cancelled'
+        }
+        return json(200, publicBooking(booking))
+      }
+    }
+    return json(404, { detail: 'Not Found' })
+  }
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const path = url.pathname.replace(/^\/api\/v1/, '')
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    calls.push({ method, path, body, credentials: init?.credentials })
+
+    const key = `${method} ${path}`
+    await gates.get(key)
+
+    const planned = failures.get(key)
+    if (planned) {
+      if (planned.once) failures.delete(key)
+      if (planned.failure === 'network') throw new TypeError('Failed to fetch')
+      return json(planned.failure.status, { detail: planned.failure.detail ?? 'Error' })
+    }
+    return route(method, path, url.searchParams, body)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  return {
+    state,
+    calls,
+    addBooking,
+    /** Requests seen for one endpoint, e.g. callsTo('POST', '/bookings'). */
+    callsTo: (method: string, path: string) =>
+      calls.filter((call) => call.method === method && call.path === path),
+    /** Make an endpoint fail, once by default. */
+    fail(method: string, path: string, failure: Failure, mode: 'once' | 'always' = 'once') {
+      failures.set(`${method} ${path}`, { failure, once: mode === 'once' })
+    },
+    recover(method: string, path: string) {
+      failures.delete(`${method} ${path}`)
+    },
+    /** Hold responses for an endpoint until the returned function is called. */
+    hold(method: string, path: string): () => void {
+      let release: () => void = () => {}
+      gates.set(`${method} ${path}`, new Promise<void>((resolve) => (release = resolve)))
+      return () => {
+        gates.delete(`${method} ${path}`)
+        release()
+      }
+    },
+    /** Ends the session on the server without telling the app, like an expiry. */
+    expireSession() {
+      state.loggedIn = false
+    },
+  }
+}
+
+export type FakeApi = ReturnType<typeof createFakeApi>
