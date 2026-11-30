@@ -12,6 +12,12 @@ export const LAYLA: Employee = {
   full_name: 'Layla Test',
   email: 'layla@example.com',
 }
+export const OMAR: Employee = {
+  id: '22222222-2222-4222-8222-222222222222',
+  full_name: 'Omar Test',
+  email: 'omar@example.com',
+}
+/** Both fake employees use this password. */
 export const PASSWORD = 'correct-horse-battery'
 
 /** Tests run at 09:00 Kuwait time on Sunday 6 December 2026. */
@@ -20,7 +26,8 @@ export const TODAY = '2026-12-06'
 
 interface StoredBooking extends Booking {
   booked_by: string
-  mine: boolean
+  /** The employee who made the booking. */
+  owner: string
 }
 
 interface Call {
@@ -58,6 +65,8 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
   let sequence = 0
   const state = {
     loggedIn: options.loggedIn ?? true,
+    /** Who the session cookie belongs to. */
+    employee: LAYLA as Employee,
     bookings: [] as StoredBooking[],
     /** Office hours as HH:MM, or null for a whole-day window. */
     hours: { open: '08:00', close: '18:00' } as { open: string; close: string } | null,
@@ -69,10 +78,11 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
 
   function addBooking(
     fields: Pick<Booking, 'title' | 'start_at' | 'end_at'> &
-      Partial<Pick<StoredBooking, 'description' | 'status' | 'mine' | 'booked_by'>>,
+      Partial<Pick<StoredBooking, 'description' | 'status' | 'booked_by'>> & { mine?: boolean },
   ): StoredBooking {
     sequence += 1
-    const mine = fields.mine ?? true
+    // `mine: false` means a booking by Omar; the default is one by Layla.
+    const owner = (fields.mine ?? true) ? LAYLA : OMAR
     const booking: StoredBooking = {
       id: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
       title: fields.title,
@@ -82,11 +92,16 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
       status: fields.status ?? 'confirmed',
       created_at: NOW,
       updated_at: NOW,
-      mine,
-      booked_by: fields.booked_by ?? (mine ? LAYLA.full_name : 'Omar Test'),
+      owner: owner.id,
+      booked_by: fields.booked_by ?? owner.full_name,
     }
     state.bookings.push(booking)
     return booking
+  }
+
+  /** Whether a booking belongs to whoever is signed in right now. */
+  function isMine(booking: StoredBooking): boolean {
+    return booking.owner === state.employee.id
   }
 
   function publicBooking(booking: StoredBooking): Booking {
@@ -164,7 +179,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
           start_at: b.start_at,
           end_at: b.end_at,
           booked_by: b.booked_by,
-          is_mine: b.mine,
+          is_mine: isMine(b),
         }),
       ),
       intervals,
@@ -174,11 +189,13 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
   function route(method: string, path: string, query: URLSearchParams, body: unknown): Response {
     if (method === 'POST' && path === '/auth/login') {
       const { email, password } = body as { email: string; password: string }
-      if (email.toLowerCase() !== LAYLA.email || password !== PASSWORD) {
+      const employee = [LAYLA, OMAR].find((e) => e.email === email.toLowerCase())
+      if (!employee || password !== PASSWORD) {
         return json(401, { detail: 'Invalid email or password' })
       }
       state.loggedIn = true
-      return json(200, LAYLA)
+      state.employee = employee
+      return json(200, employee)
     }
     if (method === 'POST' && path === '/auth/logout') {
       state.loggedIn = false
@@ -186,13 +203,13 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     }
     if (!state.loggedIn) return json(401, { detail: 'Not authenticated' })
 
-    if (method === 'GET' && path === '/auth/me') return json(200, LAYLA)
+    if (method === 'GET' && path === '/auth/me') return json(200, state.employee)
     if (method === 'GET' && path === '/availability') {
       return json(200, availability(query.get('date') ?? ''))
     }
     if (method === 'GET' && path === '/bookings/mine') {
       const now = Date.now()
-      const own = state.bookings.filter((b) => b.mine)
+      const own = state.bookings.filter(isMine)
       const upcoming = query.get('scope') !== 'past'
       const list = upcoming
         ? own
@@ -217,12 +234,13 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
         description: request.description ?? null,
         start_at: inKuwait(start),
         end_at: inKuwait(end),
+        mine: state.employee.id === LAYLA.id,
       })
       return json(201, publicBooking(created))
     }
     const match = path.match(/^\/bookings\/([0-9a-f-]+)$/)
     if (match) {
-      const booking = state.bookings.find((b) => b.id === match[1] && b.mine)
+      const booking = state.bookings.find((b) => b.id === match[1] && isMine(b))
       if (!booking) return json(404, { detail: 'Booking not found' })
       if (method === 'GET') return json(200, publicBooking(booking))
       if (method === 'DELETE') {
@@ -286,6 +304,11 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     /** Ends the session on the server without telling the app, like an expiry. */
     expireSession() {
       state.loggedIn = false
+    },
+    /** Another tab in the same browser signs in as someone else: the cookie changes. */
+    switchEmployeeElsewhere(employee: Employee) {
+      state.loggedIn = true
+      state.employee = employee
     },
   }
 }

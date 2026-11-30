@@ -10,16 +10,20 @@ import { Button } from './ui/Button'
  * If the check itself failed (server unreachable), it says so and offers a
  * retry instead of pretending the employee is logged out.
  */
+/** Shown while it is not yet known who is signed in. */
+export function SessionLoading() {
+  return (
+    <p role="status" className="p-8 text-center text-sm text-muted">
+      Loading…
+    </p>
+  )
+}
+
 export function SessionGate({ children }: { children: (employee: Employee | null) => ReactNode }) {
   const session = useSession()
 
-  if (session.isPending) {
-    return (
-      <p role="status" className="p-8 text-center text-sm text-muted">
-        Loading…
-      </p>
-    )
-  }
+  if (session.isPending) return <SessionLoading />
+
 
   if (session.isError) {
     return (
