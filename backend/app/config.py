@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     office_timezone: str
     slot_minutes: int = Field(gt=0)
 
+    # --- Technical limits (always enforced) --------------------------------
+    # Longest single booking. A provisional technical safeguard so one booking
+    # cannot hold the room indefinitely; it is not company policy and can be
+    # changed here. MAX_BOOKING_MINUTES below is the (optional) policy limit.
+    max_booking_duration_hours: int = Field(default=8, gt=0)
+
     # --- Optional booking rules (unset = not enforced) -------------------
     office_open: time | None = None
     office_close: time | None = None
@@ -105,6 +111,8 @@ class Settings(BaseSettings):
                     raise ValueError(f"{name} must fall on a {self.slot_minutes}-minute boundary")
         if self.max_booking_minutes is not None and self.max_booking_minutes % self.slot_minutes:
             raise ValueError("MAX_BOOKING_MINUTES must be a multiple of SLOT_MINUTES")
+        if self.max_booking_duration_hours * 60 < self.slot_minutes:
+            raise ValueError("MAX_BOOKING_DURATION_HOURS must allow at least one slot")
         return self
 
     @property

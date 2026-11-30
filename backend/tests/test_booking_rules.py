@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -78,8 +79,66 @@ def test_slot_boundaries_are_judged_in_office_time_not_utc() -> None:
 def test_with_no_optional_rules_any_future_time_is_bookable() -> None:
     check(kw(FRIDAY, 2), kw(FRIDAY, 3))  # middle of the night
     check(kw(SUNDAY, 23), kw(SUNDAY + timedelta(days=1), 1))  # across midnight
-    check(kw(SUNDAY, 10), kw(SUNDAY, 22))  # twelve hours
+    check(kw(SUNDAY, 10), kw(SUNDAY, 18))  # the default technical maximum, eight hours
     check(kw(date(2028, 1, 3), 10), kw(date(2028, 1, 3), 11))  # more than a year ahead
+
+
+# --- Technical maximum duration (always enforced) ---------------------------------
+
+
+def test_booking_within_the_technical_maximum_is_accepted() -> None:
+    check(kw(SUNDAY, 10), kw(SUNDAY, 17, 30))  # 7 h 30
+
+
+def test_booking_of_exactly_the_technical_maximum_is_accepted() -> None:
+    check(kw(SUNDAY, 10), kw(SUNDAY, 18))  # 8 h, the default
+    check(kw(SUNDAY, 20), kw(SUNDAY + timedelta(days=1), 4))  # 8 h across midnight
+
+
+def test_booking_just_over_the_technical_maximum_is_rejected() -> None:
+    message = rejected(kw(SUNDAY, 10), kw(SUNDAY, 18, 30))  # one slot too long
+
+    assert message == "A booking can be at most 8 hours long."
+
+
+def test_booking_far_into_the_future_is_rejected_by_the_technical_maximum() -> None:
+    far_end = datetime(9999, 12, 30, tzinfo=UTC)
+
+    assert "at most 8 hours" in rejected(kw(SUNDAY, 10), far_end)
+
+
+def test_technical_maximum_follows_configuration() -> None:
+    check(kw(SUNDAY, 10), kw(SUNDAY, 12), max_booking_duration_hours=2)
+    assert rejected(kw(SUNDAY, 10), kw(SUNDAY, 12, 30), max_booking_duration_hours=2) == (
+        "A booking can be at most 2 hours long."
+    )
+    assert rejected(kw(SUNDAY, 10), kw(SUNDAY, 11, 30), max_booking_duration_hours=1) == (
+        "A booking can be at most 1 hour long."
+    )
+    check(kw(SUNDAY, 10), kw(SUNDAY, 22), max_booking_duration_hours=12)
+
+
+def test_technical_maximum_measures_real_elapsed_time_across_dst() -> None:
+    london = ZoneInfo("Europe/London")
+    # 31 October 2027: clocks go back at 02:00, so 00:00 to 07:00 local is 8 real hours.
+    check(
+        datetime(2027, 10, 31, 0, tzinfo=london),
+        datetime(2027, 10, 31, 7, tzinfo=london),
+        office_timezone="Europe/London",
+    )
+    # 00:00 to 08:00 local on that day is 9 real hours, despite reading as 8.
+    assert "at most 8 hours" in rejected(
+        datetime(2027, 10, 31, 0, tzinfo=london),
+        datetime(2027, 10, 31, 8, tzinfo=london),
+        office_timezone="Europe/London",
+    )
+
+
+def test_policy_maximum_and_technical_maximum_both_apply() -> None:
+    # A stricter policy wins ...
+    assert "120 minutes" in rejected(kw(SUNDAY, 10), kw(SUNDAY, 13), max_booking_minutes=120)
+    # ... and a looser policy cannot lift the technical maximum.
+    assert "at most 8 hours" in rejected(kw(SUNDAY, 10), kw(SUNDAY, 19), max_booking_minutes=600)
 
 
 # --- Office hours -----------------------------------------------------------------

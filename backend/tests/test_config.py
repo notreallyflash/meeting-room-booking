@@ -43,6 +43,18 @@ def test_optional_rules_default_to_not_enforced() -> None:
     assert settings.max_advance_days is None
 
 
+def test_technical_maximum_duration_defaults_to_eight_hours() -> None:
+    assert make().max_booking_duration_hours == 8
+
+
+def test_technical_maximum_duration_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MAX_BOOKING_DURATION_HOURS", "12")
+
+    assert make().max_booking_duration_hours == 12
+
+
 def test_rules_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OFFICE_OPEN", "08:00")
     monkeypatch.setenv("OFFICE_CLOSE", "17:30")
@@ -75,6 +87,9 @@ def test_empty_environment_value_counts_as_unset(monkeypatch: pytest.MonkeyPatch
         {"working_days": "mon,funday"},
         {"max_booking_minutes": 45},  # not a multiple of the slot
         {"max_advance_days": 0},
+        {"max_booking_duration_hours": 0},
+        {"max_booking_duration_hours": -1},
+        {"slot_minutes": 120, "max_booking_duration_hours": 1},  # no slot fits
     ],
 )
 def test_invalid_settings_are_rejected(overrides: dict[str, object]) -> None:

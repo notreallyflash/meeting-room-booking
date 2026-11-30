@@ -257,6 +257,59 @@ async def test_booking_longer_than_the_maximum_is_rejected(
     assert (await as_layla.post(BOOKINGS, json=payload(10, 11))).status_code == 201
 
 
+async def test_booking_up_to_the_technical_maximum_is_created(
+    as_layla: AsyncClient, db: AsyncSession
+) -> None:
+    within = await as_layla.post(BOOKINGS, json=payload(8, 12))
+    exactly = await as_layla.post(BOOKINGS, json=payload(12, 20))  # 8 h, the default
+
+    assert within.status_code == 201
+    assert exactly.status_code == 201
+    assert await count_bookings(db) == 2
+
+
+async def test_booking_over_the_technical_maximum_is_rejected_and_not_stored(
+    as_layla: AsyncClient, db: AsyncSession
+) -> None:
+    response = await as_layla.post(BOOKINGS, json=payload(9, 17.5))  # 8 h 30
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "A booking can be at most 8 hours long."}
+    assert await count_bookings(db) == 0
+
+
+async def test_technical_maximum_follows_configuration(
+    as_layla: AsyncClient, use_settings: SettingsSetter
+) -> None:
+    use_settings(max_booking_duration_hours=2)
+
+    too_long = await as_layla.post(BOOKINGS, json=payload(10, 12.5))
+    assert too_long.status_code == 422
+    assert too_long.json() == {"detail": "A booking can be at most 2 hours long."}
+    assert (await as_layla.post(BOOKINGS, json=payload(10, 12))).status_code == 201
+
+
+async def test_overlap_rules_still_apply_to_maximum_length_bookings(
+    as_layla: AsyncClient, as_omar: AsyncClient
+) -> None:
+    assert (await as_layla.post(BOOKINGS, json=payload(9, 17))).status_code == 201
+
+    overlapping = await as_omar.post(BOOKINGS, json=payload(16.5, 18))
+    back_to_back = await as_omar.post(BOOKINGS, json=payload(17, 18))
+
+    assert overlapping.status_code == 409
+    assert overlapping.json() == CONFLICT
+    assert back_to_back.status_code == 201  # [start, end) still allows touching bookings
+
+
+async def test_a_rejected_overlong_booking_does_not_block_the_room(
+    as_layla: AsyncClient, as_omar: AsyncClient
+) -> None:
+    assert (await as_layla.post(BOOKINGS, json=payload(8, 20))).status_code == 422
+
+    assert (await as_omar.post(BOOKINGS, json=payload(10, 11))).status_code == 201
+
+
 async def test_booking_too_far_ahead_is_rejected(
     as_layla: AsyncClient, use_settings: SettingsSetter
 ) -> None:

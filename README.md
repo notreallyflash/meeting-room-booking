@@ -265,6 +265,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `ROOM_NAME` | yes | Display name of the room |
 | `OFFICE_TIMEZONE` | yes | IANA time zone, e.g. `Asia/Kuwait` |
 | `SLOT_MINUTES` | yes | Slot length; must divide 24 hours evenly |
+| `MAX_BOOKING_DURATION_HOURS` | no | Technical maximum length of one booking, in hours (default 8; see below) |
 | `OFFICE_OPEN`, `OFFICE_CLOSE` | no | Bookable hours (`HH:MM`); set both or neither |
 | `WORKING_DAYS` | no | Bookable weekdays, e.g. `sun,mon,tue,wed,thu` |
 | `MAX_BOOKING_MINUTES` | no | Longest single booking |
@@ -282,14 +283,18 @@ enforced.
 |---|---|---|
 | Office hours | Any time of day is bookable, including across midnight | A booking must fit within the hours on a single day |
 | Working days | Every day is bookable | Every day a booking touches must be a working day |
-| Maximum duration | A booking can be any length | Longer bookings are refused |
+| Maximum duration | Only the technical `MAX_BOOKING_DURATION_HOURS` limit applies | Longer bookings are refused |
 | Advance limit | Any future date is bookable | Start date must be within that many days of today |
 
 Setting a rule later does not alter or remove bookings that already exist. A booking
 made outside newly configured office hours still appears in that day's `bookings`.
 
-Two rules always apply and are not policy: a booking cannot start in the past, and it
-must start and end on a `SLOT_MINUTES` boundary.
+Three technical rules always apply and are not policy: a booking cannot start in the
+past, it must start and end on a `SLOT_MINUTES` boundary, and it cannot be longer than
+`MAX_BOOKING_DURATION_HOURS` (default 8). The 8-hour default is a provisional technical
+safeguard against one booking holding the room indefinitely, not an approved company
+policy; change it through configuration if needed. `MAX_BOOKING_MINUTES` is the
+separate policy limit, and when both are set the stricter one applies.
 
 ## Database migrations
 

@@ -1,11 +1,12 @@
 """Checks a requested booking time against the configured rules.
 
 Pure functions: no database access, and "now" is passed in, so every rule can
-be tested directly. Optional rules that are unset in the settings are skipped.
-All wall-clock rules are evaluated in the office time zone.
+be tested directly. Optional rules that are unset in the settings are skipped;
+the technical maximum duration always applies. All wall-clock rules are
+evaluated in the office time zone.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from app.config import WEEKDAYS, Settings
 
@@ -33,6 +34,10 @@ def validate_booking_time(
     tz = settings.tz
     try:
         local_start, local_end = start_at.astimezone(tz), end_at.astimezone(tz)
+        # Real elapsed time. Subtracting two datetimes that share one tzinfo (for
+        # example a single ZoneInfo) compares wall clocks and ignores DST, so
+        # measure in UTC instead.
+        duration = end_at.astimezone(UTC) - start_at.astimezone(UTC)
     except OverflowError as exc:
         raise BookingRuleError("The requested dates are out of range.") from exc
     zone = settings.office_timezone
@@ -61,6 +66,12 @@ def validate_booking_time(
                 f"{settings.office_open:%H:%M} to {settings.office_close:%H:%M} ({zone} time)."
             )
 
+    # Technical maximum: always enforced, whatever the optional policies say.
+    max_hours = settings.max_booking_duration_hours
+    if duration > timedelta(hours=max_hours):
+        unit = "hour" if max_hours == 1 else "hours"
+        raise BookingRuleError(f"A booking can be at most {max_hours} {unit} long.")
+
     if settings.working_days is not None:
         day = local_start.date()
         while day <= last_day:
@@ -69,7 +80,7 @@ def validate_booking_time(
             day += timedelta(days=1)
 
     if settings.max_booking_minutes is not None:
-        if end_at - start_at > timedelta(minutes=settings.max_booking_minutes):
+        if duration > timedelta(minutes=settings.max_booking_minutes):
             raise BookingRuleError(
                 f"A booking can be at most {settings.max_booking_minutes} minutes long."
             )
