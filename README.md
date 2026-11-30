@@ -114,9 +114,10 @@ Notes:
   deletes their sessions, so setting it back to true later does not revive old logins.
 - `--reset-password` in the seed script also deletes the employee's existing sessions.
 - Sessions last `SESSION_HOURS` (default 12, maximum 168, one week).
-- The cookie is marked `Secure` unless `SESSION_COOKIE_SECURE=false`. Keep it `true`
-  anywhere served over HTTPS. For local development over plain http, set it to
-  `false` in your `.env`.
+- The cookie is marked `Secure` unless `SESSION_COOKIE_SECURE=false`. `false` is only
+  for local development over plain http: the API refuses to start with it unless
+  `CORS_ORIGINS` is set and every entry is an `http://` origin on `localhost`,
+  `127.x.x.x` or `[::1]`. Keep it `true` everywhere else.
 - To require a signed-in employee on a new route, add a parameter of type
   `CurrentEmployee` (from `app.auth.dependencies`).
 - Cross-site request forgery: every `POST`, `PUT`, `PATCH` and `DELETE` that carries an
@@ -322,6 +323,40 @@ npm run build
 ```
 
 Backend tests use the separate `booking_test` database and never touch development data.
+Because they empty its tables after every test, the run stops before connecting if
+`TEST_DATABASE_URL` names a database that does not end in `_test`, or may reach the same
+database as `DATABASE_URL` (same server, port and name, whatever the user name or
+password). The check compares the host/port combinations each URL actually connects to,
+not only the host written after `@`:
+
+- With SQLAlchemy's asyncpg dialect, a non-empty `?host=` query parameter replaces the
+  host after `@`. A query host without its own port keeps the port written after `@`.
+- Repeated `host=` parameters (`?host=h1:p1&host=h2:p2`) or a comma-separated list
+  (`?host=h1,h2&port=p1,p2`) are fallback endpoints; if any of them may be the
+  application's database, the run stops.
+- An empty `?host=` is discarded when SQLAlchemy parses the URL, so the host after `@`
+  applies.
+- Every spelling of this machine is one host (`localhost`, `127.x.x.x`, `::1`), and a Unix
+  socket directory (`?host=/var/run/postgresql`) counts as this machine.
+- A URL with no host at all, which the driver resolves through `PGHOST` or a local socket,
+  may be any server. A URL without a port may be any port, not just 5432, because the
+  driver may take it from `PGPORT`. Only two different ports written in the URLs count
+  as different servers.
+
+The check performs no DNS lookups and no network connections, and reads no environment
+variables: the two URLs are only compared as text.
+
+Normal API responses and the error responses the application handles itself carry
+`X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and
+`Content-Security-Policy: frame-ancestors 'none'`. That includes the documentation
+pages, CORS preflight replies, and errors such as 401, 403 (including the Origin
+check), 404, 413 (the body limit), 422, 429 and 503.
+
+**Limitation:** a `500 Internal Server Error` caused by an unhandled exception does
+**not** get these headers. Starlette's `ServerErrorMiddleware`, which writes that
+response, sits outside all of the application's middleware, so the headers middleware
+never sees it. If the headers must be on every response, the production reverse proxy
+must add them as well (see Production deployment checklist).
 
 ## Configuration
 
@@ -333,7 +368,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `TEST_DATABASE_URL` | for tests | Database used by the test suite |
 | `CORS_ORIGINS` | no | Exact frontend origins allowed to call the API with cookies, comma-separated, as `scheme://host[:port]` (no `*`, `null`, path or trailing slash). Also the only origins allowed to make changes; include the public origin even when the frontend and API share it (see Authentication) |
 | `SESSION_HOURS` | no | Hours a login lasts (default 12, maximum 168) |
-| `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`) |
+| `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`). `false` is accepted only when every `CORS_ORIGINS` entry is an `http://` loopback origin |
 | `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |
 | `MAX_REQUEST_BODY_BYTES` | no | Largest request body accepted, in bytes (default `65536`, minimum `1024`) |
 | `LOGIN_*`, `TRUSTED_PROXIES` | no | Login throttling and proxy trust (see Login protection) |
@@ -406,6 +441,148 @@ cd backend
 | `0002` | `bookings` table with the overlap exclusion constraint (no extension needed) |
 | `0003` | Trigger that deletes an employee's sessions when `is_active` changes |
 | `0004` | `login_throttles` table for login rate limiting |
+
+## Production deployment checklist
+
+> **These are deployment requirements, not something this repository sets up or has
+> verified.** The repository has no Dockerfile, reverse-proxy, TLS or hosting
+> configuration; only the development database (`docker-compose.yml`) exists. Each item
+> below must be configured and checked in the real hosting environment.
+
+### Settings
+
+- `SESSION_COOKIE_SECURE=true` (the default). The API refuses to start with `false`
+  unless every `CORS_ORIGINS` entry is an `http://` loopback origin, so a copied
+  development `.env` fails loudly instead of sending the cookie over plain http.
+- `CORS_ORIGINS` lists the public frontend origin, even when the frontend and API share
+  it (see Authentication: the Origin check refuses changes from unlisted origins).
+- `LOGIN_THROTTLE_HASH_SECRET` is a fresh random value from your secret store, shared
+  by every API process.
+- `DATABASE_URL` uses the restricted application role (below), never the owner.
+- `TEST_DATABASE_URL` is not set on production servers, and the tests are never run there.
+- Do not copy the credentials from `.env.example`; they are for the local container only.
+- `/docs`, `/redoc` and `/openapi.json` are public (schema only). Block them at the proxy
+  if they should not be reachable.
+
+### 1. Database roles and privileges
+
+Use two roles:
+
+- **Migration owner**: owns the tables, runs `alembic upgrade head`, and is used for
+  administration (creating employees with the seed script, deactivating employees).
+- **Application role**: used only by the running API. It must not be a superuser, must
+  not own any table or the database, and must not be able to create roles or databases.
+
+Run migrations with the owner, for example by setting `DATABASE_URL` to the owner's URL
+for that command only (an environment variable overrides `.env`), and start the API
+with the application role's URL.
+
+The minimum privileges, worked out from the application's queries (`app/auth`,
+`app/bookings/service.py`):
+
+| Table | Application role needs | Used for |
+|---|---|---|
+| `employees` | `SELECT`; `UPDATE (password_hash, updated_at)` | Sign-in lookup and session checks; the row lock taken at sign-in (`SELECT ... FOR UPDATE` needs `UPDATE` on a column); upgrading an old password hash at sign-in |
+| `auth_sessions` | `SELECT, INSERT, DELETE` | Session checks, sign-in, sign-out and removing expired sessions |
+| `bookings` | `SELECT, INSERT`; `UPDATE (status, updated_at)` | Schedule and own bookings, creating, cancelling (bookings are never deleted) |
+| `login_throttles` | `SELECT, INSERT, UPDATE, DELETE` | Login rate limiting (an upsert, refunds, and removing expired counters) |
+
+Nothing else is needed: no `TRUNCATE`, `REFERENCES`, `TRIGGER` or `CREATE`, and no
+access to `alembic_version`. `gen_random_uuid()` and `pg_advisory_xact_lock()` are
+available to every role by default, and foreign-key checks run with the owner's rights.
+The application never changes `is_active` or creates employees, so the session-revoking
+trigger (`0003`) only ever runs for the owner. An illustrative setup, with placeholder
+names and the password taken from your secret store:
+
+```sql
+CREATE ROLE booking_app LOGIN PASSWORD '<from your secret store>'
+    NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT CONNECT ON DATABASE booking TO booking_app;
+GRANT USAGE ON SCHEMA public TO booking_app;
+GRANT SELECT, UPDATE (password_hash, updated_at) ON employees TO booking_app;
+GRANT SELECT, INSERT, DELETE ON auth_sessions TO booking_app;
+GRANT SELECT, INSERT, UPDATE (status, updated_at) ON bookings TO booking_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON login_throttles TO booking_app;
+```
+
+Check it before relying on it: run the API with this role and exercise sign-in, sign-out,
+booking, cancelling and a throttled login. A migration that adds a table must also add its
+grants. (The test suite empties tables with `TRUNCATE`, so it runs as the owner of the
+separate test database, never against production.)
+
+### 2. Running the API (uvicorn) behind a reverse proxy
+
+- Never use `--reload` in production.
+- Always pass `--no-proxy-headers`. The API reads `X-Forwarded-For` itself, only from
+  `TRUSTED_PROXIES` (see Login protection); without the flag uvicorn would also rewrite
+  the client address on its own.
+- Never publish the API port to the internet. Only the reverse proxy is public.
+- **Proxy on the same host**: bind to loopback and trust only the proxy's loopback address:
+
+  ```
+  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --workers 2
+  TRUSTED_PROXIES=127.0.0.1
+  ```
+
+- **Proxy in a private container network**: bind to all interfaces inside the API
+  container (`--host 0.0.0.0`), do not publish its port (no `ports:` entry), and set
+  `TRUSTED_PROXIES` to the proxy container's fixed address only, not the whole network.
+- `TRUSTED_PROXIES` must list only proxies you operate. The proxy must append the real
+  client address to `X-Forwarded-For` (for example nginx
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`).
+- Each worker runs its own Argon2 gate (`LOGIN_HASH_CONCURRENCY`, about 64 MiB per running
+  hash), so size `--workers` with memory in mind.
+- Cap request bodies at the proxy as well (see Request size limit).
+
+### 3. HTTPS and HSTS
+
+- TLS terminates at the reverse proxy. Redirect every `http://` request to `https://` there.
+- Add `Strict-Transport-Security` at the proxy only after HTTPS is confirmed working for the
+  site, starting with a short `max-age` (for example `300`) and raising it to a year
+  (`31536000`) once stable.
+- Do not add `includeSubDomains` unless every subdomain of the domain serves HTTPS, and do
+  not use `preload` without that review.
+- The API itself sets no HSTS header; it does not know how it is reached.
+
+### 4. Security headers on the frontend server
+
+The API already sends `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and
+`Content-Security-Policy: frame-ancestors 'none'` on its normal and handled error
+responses, but not on a 500 caused by an unhandled exception (see Tests and checks).
+To cover every API response, have the reverse proxy add those three headers to the
+API's responses too (for nginx, `add_header ... always;` so they also apply to
+error status codes). The server that
+delivers the built frontend (`npm run build`, then the files in `frontend/dist`) must
+add its own headers:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'` |
+| `X-Frame-Options` | `DENY` (frame protection for older browsers, and while the CSP is only reported) |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=(), usb=()` |
+
+- The policy assumes the API is served from the same origin under `/api/v1`. If it is
+  on another origin, add that origin to `connect-src`.
+- **Roll the CSP out as `Content-Security-Policy-Report-Only` first**, use every page of the
+  built app (sign-in, schedule, booking, my bookings, cancelling, sign-out), check the
+  browser console for violations, and only then send it as `Content-Security-Policy`.
+- Do not put a CSP on the Vite development server: development reloading injects inline
+  styles and scripts that a strict policy would block.
+
+### 5. Backups and recovery
+
+- Schedule PostgreSQL backups (for example a nightly `pg_dump --format=custom`, or the
+  hosting provider's snapshots with point-in-time recovery), stored off the database
+  host, encrypted, with a defined retention period, and alert when a backup fails.
+- Backups contain employee emails, password hashes and session hashes: protect them like
+  the database itself.
+- Test a restore regularly into a separate, empty database: restore, run
+  `alembic current`, and check that employees and bookings are present.
+- After restoring production from a backup, empty `auth_sessions` and `login_throttles`.
+  Otherwise sessions that were signed out or revoked after the backup was taken would
+  work again; everyone simply signs in again.
 
 ## Layout
 

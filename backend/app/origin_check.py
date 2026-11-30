@@ -20,8 +20,8 @@ For POST, PUT, PATCH and DELETE:
 GET, HEAD and OPTIONS are never blocked: they change nothing, and OPTIONS
 carries CORS preflights.
 
-It is added as the outermost middleware, so a refused request gets no CORS
-headers at all, and its body is never read.
+It sits outside CORS (only the security-headers middleware wraps it), so a
+refused request gets no CORS headers at all, and its body is never read.
 """
 
 from collections.abc import Iterable

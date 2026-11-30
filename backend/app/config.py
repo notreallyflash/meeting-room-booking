@@ -70,6 +70,20 @@ def _is_valid_host(host: str) -> bool:
     return len(host) <= 253 and all(_DNS_LABEL.fullmatch(label) for label in labels)
 
 
+def _is_local_http_origin(origin: str) -> bool:
+    """True for a canonical http origin on this machine: localhost or a loopback address."""
+    parts = urlsplit(origin)
+    host = parts.hostname or ""
+    if parts.scheme != "http":
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback  # 127.0.0.0/8 and ::1
+    except ValueError:
+        return False
+
+
 def _canonical_origin(origin: str) -> str | None:
     """The origin as browsers serialize the Origin header, or None if it is not one.
 
@@ -283,6 +297,22 @@ class Settings(BaseSettings):
             )
         if self.max_booking_duration_hours * 60 < self.slot_minutes:
             raise ValueError("MAX_BOOKING_DURATION_HOURS must allow at least one slot")
+        return self
+
+    @model_validator(mode="after")
+    def _insecure_cookie_only_for_local_http(self) -> Self:
+        # SESSION_COOKIE_SECURE=false lets the session cookie travel over plain http.
+        # That is only acceptable for development on this machine, so it is refused
+        # unless the frontend is configured, and only on http loopback origins. The
+        # message names the rule, not the configured values.
+        if not self.session_cookie_secure and (
+            not self.cors_origins or not all(map(_is_local_http_origin, self.cors_origins))
+        ):
+            raise ValueError(
+                "SESSION_COOKIE_SECURE=false is only for local development over plain http: "
+                "CORS_ORIGINS must list at least one origin, and every one must be http:// on "
+                "localhost, 127.x.x.x or [::1]. Use SESSION_COOKIE_SECURE=true for anything else."
+            )
         return self
 
     @property

@@ -470,3 +470,60 @@ def test_rejected_secret_and_database_url_are_not_shown_in_errors() -> None:
     with pytest.raises(ValidationError) as rejected_other_field:
         make(database_url=f"postgresql://u:{password}@h/x", slot_minutes=7)
     assert password not in str(rejected_other_field.value)
+
+
+# --- MRB-SEC-10: SESSION_COOKIE_SECURE=false only for local http ---------------------------
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "http://localhost:5173",  # the documented local-development setting
+        "http://localhost",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.2:8080",  # all of 127.0.0.0/8 is loopback
+        "http://[::1]:5173",
+        "http://[0:0:0:0:0:0:0:1]:5173",  # stored as [::1]
+        "http://localhost:5173,http://127.0.0.1:5173,http://[::1]:5173",
+    ],
+)
+def test_an_insecure_cookie_is_allowed_for_local_http_origins(origins: str) -> None:
+    settings = make(session_cookie_secure=False, cors_origins=origins)
+
+    assert settings.session_cookie_secure is False
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "https://localhost:5173",  # https deserves the Secure flag
+        "https://rooms.example.com",
+        "http://rooms.example.com",
+        "http://10.0.0.5:5173",  # a private address is still another machine
+        "http://192.168.1.20",
+        "http://0.0.0.0:5173",
+        "http://localhost.example.com",
+        "http://app.localhost:5173",  # only exactly localhost
+        "http://128.0.0.1",
+        "http://[::2]:5173",
+        "http://localhost:5173,https://rooms.example.com",  # one non-local entry is enough
+        ",",  # no origin at all
+    ],
+)
+def test_an_insecure_cookie_is_refused_for_anything_else(origins: str) -> None:
+    with pytest.raises(ValidationError, match="SESSION_COOKIE_SECURE=false is only for local"):
+        make(session_cookie_secure=False, cors_origins=origins)
+
+
+@pytest.mark.parametrize(
+    "origins", ["https://rooms.example.com", "http://localhost:5173", "http://10.0.0.5", ","]
+)
+def test_a_secure_cookie_accepts_any_valid_origins(origins: str) -> None:
+    assert make(session_cookie_secure=True, cors_origins=origins).session_cookie_secure is True
+
+
+def test_the_insecure_cookie_error_does_not_echo_the_origins() -> None:
+    with pytest.raises(ValidationError) as refused:
+        make(session_cookie_secure=False, cors_origins="https://internal-name.example.com")
+
+    assert "internal-name" not in str(refused.value)

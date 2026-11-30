@@ -26,8 +26,11 @@ from app.config import Settings, get_settings
 from app.db import get_session
 from app.main import app
 from app.models import Booking, Employee
+from tests.db_safety import UnsafeTestDatabase, check_test_database_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+# pytest's exit code for a usage error: the whole run stops, nothing else runs.
+EXIT_UNSAFE = pytest.ExitCode.USAGE_ERROR
 
 # Fake credentials used only inside the test database.
 TEST_PASSWORD = "correct-horse-battery-staple"
@@ -100,9 +103,19 @@ def iso(value: datetime) -> str:
 
 @pytest.fixture(scope="session")
 def test_database_url() -> str:
-    url = get_settings().test_database_url
+    """The test database URL, checked before anything connects to it.
+
+    Every fixture that touches the database (migrations, the engine and its TRUNCATE
+    cleanup) depends on this one, so an unsafe URL stops the run before any of them.
+    """
+    settings = get_settings()
+    url = settings.test_database_url
     if not url:
         pytest.skip("TEST_DATABASE_URL is not set")
+    try:
+        check_test_database_url(url, settings.database_url)
+    except UnsafeTestDatabase as error:
+        pytest.exit(f"Refusing to run the database tests: {error}", returncode=EXIT_UNSAFE)
     return url
 
 

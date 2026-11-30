@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.main import app
 from app.models import AuthSession, Booking
 from app.origin_check import FORBIDDEN_ORIGIN, OriginCheckMiddleware
+from app.security_headers import SecurityHeadersMiddleware
 from tests.conftest import TEST_PASSWORD, ClientFactory, EmployeeFactory, at, iso
 
 LOGIN = "/api/v1/auth/login"
@@ -136,12 +137,14 @@ async def test_with_no_configured_origins_only_requests_without_one_go_through()
 # --- How it sits in the real application -----------------------------------------------------
 
 
-def test_it_is_the_outermost_middleware_and_uses_the_cors_origins() -> None:
+def test_it_sits_outside_cors_and_uses_the_cors_origins() -> None:
     order = [middleware.cls for middleware in app.user_middleware]  # outermost first
 
-    # Origin check, then CORS, then the body limit: a refused request never reaches
-    # CORS (so it gets no CORS headers) and its body is never read.
-    assert order.index(OriginCheckMiddleware) == 0
+    # Security headers, then the Origin check, then CORS, then the body limit: a
+    # refused request never reaches CORS (so it gets no CORS headers) and its body
+    # is never read, while still getting the security headers (MRB-SEC-10).
+    assert order.index(SecurityHeadersMiddleware) == 0
+    assert order.index(OriginCheckMiddleware) == 1
     assert order.index(OriginCheckMiddleware) < order.index(CORSMiddleware)
     assert order.index(CORSMiddleware) < order.index(RequestBodyLimitMiddleware)
 

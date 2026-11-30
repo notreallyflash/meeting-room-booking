@@ -1,5 +1,8 @@
-# Secrets and local configuration
+# Secrets and local configuration, in any folder (.env, .env.production,
+# .env.local, ...). Only the documented template is tracked.
 .env
+.env.*
+!.env.example
 
 # Python
 .venv/

@@ -10,6 +10,7 @@ from app.api import auth, availability, bookings, health
 from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
 from app.origin_check import OriginCheckMiddleware
+from app.security_headers import SecurityHeadersMiddleware
 
 
 @asynccontextmanager
@@ -39,9 +40,12 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    # Added last, so it is the outermost: a request from a foreign origin is refused
-    # before CORS, the body limit or any handler, and gets no CORS headers.
+    # Outside CORS: a request from a foreign origin is refused before CORS, the body
+    # limit or any handler, and gets no CORS headers.
     app.add_middleware(OriginCheckMiddleware, allowed_origins=settings.cors_origins)
+    # Added very last, so it wraps everything above: every response, including the
+    # Origin check's 403 and the body limit's 413, gets the security headers.
+    app.add_middleware(SecurityHeadersMiddleware)
 
     api = APIRouter(prefix="/api/v1")
     api.include_router(health.router)
