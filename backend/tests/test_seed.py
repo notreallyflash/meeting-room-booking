@@ -2,6 +2,7 @@
 
 import io
 import logging
+from datetime import timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -9,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app import seed
+from app.auth import sessions
 from app.auth.passwords import verify_password
 from app.models import Employee
 
@@ -65,6 +67,36 @@ async def test_seed_resets_a_password_only_when_asked(db: AsyncSession) -> None:
     assert results[0].outcome == "password reset"
     assert verify_password("a-different-password-456", stored)
     assert not verify_password(SEED_PASSWORD, stored)
+
+
+async def sign_in(db: AsyncSession, employee: Employee) -> str:
+    token = await sessions.create_session(db, employee, timedelta(hours=1))
+    await db.commit()
+    return token
+
+
+async def test_password_reset_signs_the_employee_out_everywhere(db: AsyncSession) -> None:
+    await seed.seed_employees(db, PEOPLE + [("Other Person", "other@example.com")], SEED_PASSWORD)
+    sara = await db.scalar(select(Employee).where(Employee.email == "sara.seed@example.com"))
+    other = await db.scalar(select(Employee).where(Employee.email == "other@example.com"))
+    laptop, phone = await sign_in(db, sara), await sign_in(db, sara)
+    other_token = await sign_in(db, other)
+
+    await seed.seed_employees(db, PEOPLE, "a-different-password-456", reset_password=True)
+
+    assert await sessions.get_session_employee(db, laptop) is None
+    assert await sessions.get_session_employee(db, phone) is None
+    assert (await sessions.get_session_employee(db, other_token)).id == other.id  # untouched
+
+
+async def test_seeding_without_reset_keeps_existing_sessions(db: AsyncSession) -> None:
+    await seed.seed_employees(db, PEOPLE, SEED_PASSWORD)
+    sara = await db.scalar(select(Employee))
+    token = await sign_in(db, sara)
+
+    await seed.seed_employees(db, PEOPLE, "a-different-password-456")  # no --reset-password
+
+    assert (await sessions.get_session_employee(db, token)).id == sara.id
 
 
 async def test_seed_refuses_a_short_password(db: AsyncSession) -> None:

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password_login import normalize_email
 from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hash_password
+from app.auth.sessions import revoke_all_sessions
 from app.db import get_engine, get_sessionmaker
 from app.models import Employee
 
@@ -78,7 +79,13 @@ async def seed_employees(
     results = []
     for full_name, raw_email in employees:
         email = normalize_email(raw_email)
-        existing = await db.scalar(select(Employee).where(Employee.email == email))
+        query = select(Employee).where(Employee.email == email)
+        if reset_password:
+            # Same lock a login takes before creating a session (sessions.lock_employee):
+            # the new hash and the revocation commit together, never between a
+            # login's password check and its new session.
+            query = query.with_for_update()
+        existing = await db.scalar(query)
         if existing is None:
             db.add(
                 Employee(full_name=full_name, email=email, password_hash=hash_password(password))
@@ -86,6 +93,8 @@ async def seed_employees(
             outcome = "created"
         elif reset_password:
             existing.password_hash = hash_password(password)
+            # A reset must lock out anyone still holding a session from before it.
+            await revoke_all_sessions(db, existing.id)
             outcome = "password reset"
         else:
             outcome = "already exists, unchanged"

@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -48,3 +49,23 @@ async def get_session_employee(db: AsyncSession, token: str) -> Employee | None:
 
 async def revoke_session(db: AsyncSession, token: str) -> None:
     await db.execute(delete(AuthSession).where(AuthSession.token_hash == _hash_token(token)))
+
+
+async def lock_employee(db: AsyncSession, employee_id: uuid.UUID) -> Employee | None:
+    """Lock the employee's row for the rest of the transaction and re-read it.
+
+    Anything that changes an employee's credentials or sessions (login creating a
+    session, a password reset revoking them) takes this lock first, so the two
+    can never interleave: whichever commits second sees the other's result.
+    """
+    return await db.scalar(
+        select(Employee)
+        .where(Employee.id == employee_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def revoke_all_sessions(db: AsyncSession, employee_id: uuid.UUID) -> None:
+    """Sign the employee out everywhere, for example after their password is reset."""
+    await db.execute(delete(AuthSession).where(AuthSession.employee_id == employee_id))

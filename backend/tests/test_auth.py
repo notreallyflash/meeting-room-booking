@@ -1,15 +1,21 @@
 """Login, logout, current employee, and session handling."""
 
+import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import seed
+from app.auth import password_login, sessions
+from app.auth.passwords import verify_password
 from app.auth.sessions import COOKIE_NAME
 from app.main import app
 from app.models import AuthSession, Employee
-from tests.conftest import TEST_PASSWORD, EmployeeFactory, SettingsSetter
+from tests.conftest import TEST_PASSWORD, ClientFactory, EmployeeFactory, SettingsSetter
 
 LOGIN = "/api/v1/auth/login"
 LOGOUT = "/api/v1/auth/logout"
@@ -17,6 +23,7 @@ ME = "/api/v1/auth/me"
 
 EMAIL = "layla@example.com"
 CREDENTIALS = {"email": EMAIL, "password": TEST_PASSWORD}
+NEW_PASSWORD = "a-brand-new-password-789"
 INVALID = {"detail": "Invalid email or password"}
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
 
@@ -196,6 +203,221 @@ async def test_deactivating_an_employee_ends_their_access_immediately(
     await db.commit()
 
     assert (await client.get(ME)).status_code == 401
+
+
+async def count_sessions(db: AsyncSession) -> int:
+    return await db.scalar(select(func.count()).select_from(AuthSession))
+
+
+async def test_reactivation_does_not_bring_old_sessions_back(
+    client: AsyncClient, make_employee: EmployeeFactory, db: AsyncSession
+) -> None:
+    employee = await make_employee()
+    await client.post(LOGIN, json=CREDENTIALS)
+
+    employee.is_active = False
+    await db.commit()
+    assert await count_sessions(db) == 0  # deleted, not just hidden
+    employee.is_active = True
+    await db.commit()
+
+    assert (await client.get(ME)).status_code == 401
+
+
+async def test_deactivation_by_direct_sql_revokes_sessions(
+    make_client: ClientFactory, make_employee: EmployeeFactory, db: AsyncSession
+) -> None:
+    """Operators deactivate employees with SQL, so the database must enforce it."""
+    employee = await make_employee()
+    await make_employee(email="omar@example.com", full_name="Omar Test")
+    layla = await make_client(logged_in_as=EMAIL)
+    omar = await make_client(logged_in_as="omar@example.com")
+
+    for active in ("false", "true"):
+        await db.execute(
+            text(f"UPDATE employees SET is_active = {active} WHERE id = :id"), {"id": employee.id}
+        )
+        await db.commit()
+
+    assert (await layla.get(ME)).status_code == 401
+    assert (await omar.get(ME)).status_code == 200  # other employees are unaffected
+
+
+async def test_reactivation_clears_sessions_created_while_inactive(
+    make_employee: EmployeeFactory, db: AsyncSession
+) -> None:
+    """Covers a login that raced the deactivation and left a row behind."""
+    employee = await make_employee(is_active=False)
+    token = await sessions.create_session(db, employee, timedelta(hours=1))
+    await db.commit()
+
+    employee.is_active = True
+    await db.commit()
+
+    assert await sessions.get_session_employee(db, token) is None
+
+
+async def test_password_reset_ends_existing_sessions(
+    client: AsyncClient, make_employee: EmployeeFactory, db: AsyncSession
+) -> None:
+    await make_employee()
+    await client.post(LOGIN, json=CREDENTIALS)
+    stolen_token = client.cookies[COOKIE_NAME]
+
+    await seed.seed_employees(db, [("Layla Test", EMAIL)], NEW_PASSWORD, reset_password=True)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="https://test",
+        cookies={COOKIE_NAME: stolen_token},
+    ) as attacker:
+        assert (await attacker.get(ME)).status_code == 401
+    assert (await client.post(LOGIN, json=CREDENTIALS)).status_code == 401  # old password
+    new_login = await client.post(LOGIN, json={"email": EMAIL, "password": NEW_PASSWORD})
+    assert new_login.status_code == 200
+    assert (await client.get(ME)).status_code == 200
+
+
+async def test_other_employee_changes_keep_sessions(
+    client: AsyncClient, make_employee: EmployeeFactory, db: AsyncSession
+) -> None:
+    """Only activation changes and password resets sign people out."""
+    employee = await make_employee()
+    await client.post(LOGIN, json=CREDENTIALS)
+
+    employee.full_name = "Layla Renamed"
+    await db.commit()
+    await db.execute(  # e.g. the automatic rehash on login rewrites the hash
+        update(Employee)
+        .where(Employee.id == employee.id)
+        .values(password_hash=employee.password_hash)
+    )
+    await db.commit()
+
+    assert (await client.get(ME)).status_code == 200
+
+
+async def test_password_rehash_on_login_keeps_other_devices_signed_in(
+    make_client: ClientFactory,
+    make_employee: EmployeeFactory,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    employee = await make_employee()
+    original_hash = employee.password_hash
+    first_device = await make_client(logged_in_as=EMAIL)
+    monkeypatch.setattr(password_login, "needs_rehash", lambda _hash: True)
+
+    await make_client(logged_in_as=EMAIL)  # second login rehashes the password
+
+    stored_hash = await db.scalar(
+        select(Employee.password_hash).execution_options(populate_existing=True)
+    )
+    assert stored_hash != original_hash  # the rehash really happened
+    assert verify_password(TEST_PASSWORD, stored_hash)
+    assert (await first_device.get(ME)).status_code == 200
+    assert await count_sessions(db) == 2
+
+
+# --- Concurrent login and password reset --------------------------------------
+
+
+def pause_password_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[threading.Event, threading.Event]:
+    """Make login's Argon2 check wait until released; returns (checking, release)."""
+    checking, release = threading.Event(), threading.Event()
+    real_verify = password_login.verify_password
+
+    def paused_verify(password: str, password_hash: str) -> bool:
+        checking.set()
+        release.wait(timeout=10)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(password_login, "verify_password", paused_verify)
+    return checking, release
+
+
+async def test_password_reset_during_a_login_rejects_the_old_password(
+    make_client: ClientFactory,
+    make_employee: EmployeeFactory,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reset commits after login checked the old password but before it made a session."""
+    await make_employee()
+    client = await make_client()
+    checking, release = pause_password_check(monkeypatch)
+
+    login = asyncio.create_task(client.post(LOGIN, json=CREDENTIALS))
+    assert await asyncio.to_thread(checking.wait, 10)  # old password is being checked
+    await seed.seed_employees(db, [("Layla Test", EMAIL)], NEW_PASSWORD, reset_password=True)
+    release.set()
+    response = await login
+
+    assert response.status_code == 401
+    assert response.json() == INVALID
+    assert "set-cookie" not in response.headers
+    assert await count_sessions(db) == 0
+
+
+async def test_deactivation_during_a_login_rejects_it(
+    make_client: ClientFactory,
+    make_employee: EmployeeFactory,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    employee = await make_employee()
+    client = await make_client()
+    checking, release = pause_password_check(monkeypatch)
+
+    login = asyncio.create_task(client.post(LOGIN, json=CREDENTIALS))
+    assert await asyncio.to_thread(checking.wait, 10)
+    employee.is_active = False
+    await db.commit()
+    release.set()
+
+    assert (await login).status_code == 401
+    assert await count_sessions(db) == 0
+
+
+async def test_password_reset_waits_for_an_in_flight_login_then_revokes_its_session(
+    make_client: ClientFactory,
+    make_employee: EmployeeFactory,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The login already holds the employee lock when the reset arrives."""
+    await make_employee()
+    client = await make_client()
+    holding_lock, release = asyncio.Event(), asyncio.Event()
+    real_create_session = sessions.create_session
+
+    async def paused_create_session(*args: object) -> str:
+        holding_lock.set()
+        await release.wait()
+        return await real_create_session(*args)
+
+    monkeypatch.setattr(sessions, "create_session", paused_create_session)
+
+    login = asyncio.create_task(client.post(LOGIN, json=CREDENTIALS))
+    await asyncio.wait_for(holding_lock.wait(), 10)
+    reset = asyncio.create_task(
+        seed.seed_employees(db, [("Layla Test", EMAIL)], NEW_PASSWORD, reset_password=True)
+    )
+    try:
+        await asyncio.sleep(0.5)
+        reset_waited_for_login = not reset.done()
+    finally:
+        release.set()  # never leave the paused login holding its transaction open
+        login_response = await asyncio.wait_for(login, 10)
+        await asyncio.wait_for(reset, 10)
+
+    assert reset_waited_for_login  # blocked on the login's row lock, not interleaved with it
+    assert login_response.status_code == 200  # the login finished first ...
+
+    assert (await client.get(ME)).status_code == 401  # ... and the reset then revoked it
+    assert await count_sessions(db) == 0
 
 
 async def test_expired_session_is_rejected(

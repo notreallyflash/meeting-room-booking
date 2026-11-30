@@ -66,7 +66,7 @@ cd backend
 # One specific employee
 .\.venv\Scripts\python.exe -m app.seed --email "name@example.com" --name "Full Name"
 
-# Set the password again for employees that already exist
+# Set the password again for employees that already exist (also signs them out everywhere)
 .\.venv\Scripts\python.exe -m app.seed --reset-password
 ```
 
@@ -107,7 +107,9 @@ Notes:
 
 - A wrong password, an unknown email and a deactivated employee all get the same
   `401 Invalid email or password`, so the API does not reveal which accounts exist.
-- Setting `is_active` to false on an employee ends their access on the next request.
+- Setting `is_active` to false on an employee ends their access immediately: the database
+  deletes their sessions, so setting it back to true later does not revive old logins.
+- `--reset-password` in the seed script also deletes the employee's existing sessions.
 - Sessions last `SESSION_HOURS` (default 12).
 - The cookie is marked `Secure` unless `SESSION_COOKIE_SECURE=false`. Keep it `true`
   anywhere served over HTTPS. For local development over plain http, set it to
@@ -305,6 +307,7 @@ cd backend
 |---|---|
 | `0001` | `employees` and `auth_sessions` tables |
 | `0002` | `bookings` table with the overlap exclusion constraint (no extension needed) |
+| `0003` | Trigger that deletes an employee's sessions when `is_active` changes |
 
 ## Layout
 
