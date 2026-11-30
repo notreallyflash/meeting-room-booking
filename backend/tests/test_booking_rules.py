@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import ValidationError
 
 from app.bookings import rules
 from app.bookings.rules import BookingRuleError, validate_booking_time
@@ -135,11 +136,41 @@ def test_technical_maximum_measures_real_elapsed_time_across_dst() -> None:
     )
 
 
+def test_the_largest_supported_durations_compute_without_overflow() -> None:
+    """MAX_BOOKING_DURATION_HOURS and MAX_BOOKING_MINUTES at their MRB-SEC-08 ceilings.
+
+    No office hours or working days are set, so every earlier rule passes and both
+    `timedelta(hours=87_600_000)` and `timedelta(minutes=87_600_000 * 60)` are computed.
+    """
+    until_9999 = datetime(9999, 12, 31, 0, 0, tzinfo=KUWAIT)  # the longest possible booking
+    biggest = {
+        "max_booking_duration_hours": 87_600_000,
+        "max_booking_minutes": 87_600_000 * 60,
+    }
+
+    check(kw(SUNDAY, 10), until_9999, **biggest)  # accepted, no OverflowError
+
+
+def test_the_largest_supported_advance_limit_computes_without_overflow() -> None:
+    limit = {"max_advance_days": 36_500}
+    check(kw(SUNDAY + timedelta(days=1), 10), kw(SUNDAY + timedelta(days=1), 11), **limit)
+
+    day_after = SUNDAY + timedelta(days=36_501)  # proves `today + 36500 days` was computed
+    assert "36500 days in advance" in rejected(kw(day_after, 10), kw(day_after, 11), **limit)
+
+    # Headroom: still valid when "today" is the year 9899, not just for the current date.
+    far_now = datetime(9899, 1, 1, 9, 0, tzinfo=KUWAIT)
+    far_day = date(9899, 1, 2)
+    validate_booking_time(kw(far_day, 10), kw(far_day, 11), make_settings(**limit), far_now)
+
+
 def test_policy_maximum_and_technical_maximum_both_apply() -> None:
     # A stricter policy wins ...
     assert "120 minutes" in rejected(kw(SUNDAY, 10), kw(SUNDAY, 13), max_booking_minutes=120)
-    # ... and a looser policy cannot lift the technical maximum.
-    assert "at most 8 hours" in rejected(kw(SUNDAY, 10), kw(SUNDAY, 19), max_booking_minutes=600)
+    # ... and a looser policy cannot lift the technical maximum: such a setting is
+    # refused when the settings load (MRB-SEC-08), so it can never be in effect.
+    with pytest.raises(ValidationError, match="longer than MAX_BOOKING_DURATION_HOURS allows"):
+        make_settings(max_booking_minutes=600)
 
 
 # --- Office hours -----------------------------------------------------------------

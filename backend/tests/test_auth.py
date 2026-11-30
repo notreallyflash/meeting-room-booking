@@ -75,6 +75,25 @@ async def test_secure_flag_and_lifetime_follow_configuration(
     assert "HttpOnly" in cookie
 
 
+async def test_sessions_work_at_the_maximum_lifetime_of_168_hours(
+    client: AsyncClient,
+    make_employee: EmployeeFactory,
+    use_settings: SettingsSetter,
+    db: AsyncSession,
+) -> None:
+    await make_employee()
+    use_settings(session_hours=168)
+
+    response = await client.post(LOGIN, json=CREDENTIALS)
+
+    assert response.status_code == 200
+    assert "Max-Age=604800" in response.headers["set-cookie"]
+    expires_at = await db.scalar(select(AuthSession.expires_at))
+    expected = datetime.now(UTC) + timedelta(hours=168)
+    assert abs(expires_at - expected) < timedelta(minutes=1)
+    assert (await client.get(ME)).status_code == 200
+
+
 async def test_login_ignores_email_case_and_surrounding_spaces(
     client: AsyncClient, make_employee: EmployeeFactory
 ) -> None:

@@ -4,15 +4,17 @@ Booking rules marked optional are simply not enforced while unset. No company
 policy is hardcoded here: values come from configuration only.
 """
 
+import re
 from datetime import time
 from functools import lru_cache
-from ipaddress import IPv4Network, IPv6Network, ip_network
+from ipaddress import IPv4Address, IPv4Network, IPv6Network, ip_address, ip_network
 from pathlib import Path
 from typing import Annotated, Self
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -20,9 +22,95 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MINUTES_PER_DAY = 24 * 60
 
+# Upper limits that keep date and duration arithmetic inside what Python can
+# represent. They are technical ceilings, not booking policy.
+#
+# A conservative technical ceiling of 87,600,000 hours (about 10,000 years): far
+# beyond any intended booking length, and safely within timedelta's range (about
+# 2.4e10 hours), so `timedelta(hours=...)` and `timedelta(minutes=... * 60)` cannot
+# overflow at any allowed value.
+MAX_BOOKING_DURATION_HOURS_LIMIT = 10_000 * 365 * 24  # 87,600,000
+# 100 years. MAX_ADVANCE_DAYS is added to today's date, and date arithmetic
+# overflows past 9999-12-31. At most 100 years keeps that addition valid for any
+# "today" up to the year 9899, so it is not merely safe for the current date,
+# while still being far beyond any realistic advance-booking policy.
+MAX_ADVANCE_DAYS_LIMIT = 36_500
+# Approved maximum session lifetime: one week (the default stays 12 hours).
+MAX_SESSION_HOURS = 168
+# Login throttling must stay temporary: a window over a day is close to a
+# lockout, and very large values overflow timedelta.
+MAX_LOGIN_RATE_WINDOW_SECONDS = 86_400
+
 
 def _minutes(value: time) -> int:
     return value.hour * 60 + value.minute
+
+
+# One DNS label: letters, digits and interior hyphens, 1 to 63 characters.
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# A final label that browsers read as a number, which makes the whole host IPv4.
+_NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
+
+
+def _is_valid_host(host: str) -> bool:
+    """True for a dotted-quad IPv4 address or a DNS name, given lowercase and unbracketed.
+
+    Browsers treat a host whose last label is a number as IPv4 and rewrite shorthand
+    forms (127.1, 2130706433, 0x7f.0.0.1 and 0177.0.0.1 all become 127.0.0.1), so
+    such a host is accepted only in the plain dotted-quad form they send. Any other
+    host must be a DNS name: labels of letters, digits and interior hyphens, at most
+    63 characters each and 253 in all, which includes localhost and xn-- punycode.
+    """
+    labels = host.split(".")
+    if _NUMERIC_LABEL.fullmatch(labels[-1]):
+        try:
+            return str(IPv4Address(host)) == host
+        except ValueError:
+            return False
+    return len(host) <= 253 and all(_DNS_LABEL.fullmatch(label) for label in labels)
+
+
+def _canonical_origin(origin: str) -> str | None:
+    """The origin as browsers serialize the Origin header, or None if it is not one.
+
+    Accepts exactly scheme://host[:port] with http or https. CORS matching is an
+    exact string comparison, so the result is written the way browsers send it:
+    lowercase scheme and host, no default port (80 for http, 443 for https), and an
+    IPv6 address in brackets in its compressed lowercase form. Non-ASCII hosts are
+    refused rather than guessed at: browsers send internationalized names in their
+    xn-- (punycode) form. IPv6 zone identifiers (%...) are refused: browsers never
+    send them.
+    """
+    if not origin.isascii():
+        return None
+    try:
+        parts = urlsplit(origin)  # also rejects a bracketed host that is not an IP address
+        port = parts.port  # raises ValueError for an invalid port
+    except ValueError:
+        return None
+    host = parts.hostname  # lowercased, without IPv6 brackets
+    if not (
+        parts.scheme in ("http", "https")
+        and host
+        and "%" not in host
+        and parts.username is None
+        and parts.password is None
+        and parts.path == ""
+        and parts.query == ""
+        and parts.fragment == ""
+        and not parts.netloc.endswith(":")  # an empty port
+        # Nothing else in the string: it is exactly scheme://netloc.
+        and origin.lower() == f"{parts.scheme}://{parts.netloc.lower()}"
+    ):
+        return None
+    if ":" in host:  # an IPv6 address (urlsplit has already checked it)
+        host = f"[{ip_address(host).compressed}]"
+    elif not _is_valid_host(host):
+        return None
+    default_port = 80 if parts.scheme == "http" else 443
+    if port is None or port == default_port:
+        return f"{parts.scheme}://{host}"
+    return f"{parts.scheme}://{host}:{port}"
 
 
 class Settings(BaseSettings):
@@ -31,16 +119,19 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_ignore_empty=True,  # "OFFICE_OPEN=" counts as unset
         extra="ignore",  # the .env file also holds Docker Compose variables
+        # Never echo a rejected value in startup errors: it may be a secret, or a
+        # database URL with its password. Errors still name the field and the rule.
+        hide_input_in_errors=True,
     )
 
     # --- Infrastructure -------------------------------------------------
-    database_url: str
+    database_url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     test_database_url: str | None = None
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
 
     # --- Authentication ---------------------------------------------------
     # How long a login lasts before the employee must sign in again.
-    session_hours: int = Field(default=12, gt=0)
+    session_hours: int = Field(default=12, gt=0, le=MAX_SESSION_HOURS)
     # Send the session cookie over HTTPS only. Turn off only for plain-HTTP local development.
     session_cookie_secure: bool = True
 
@@ -54,7 +145,7 @@ class Settings(BaseSettings):
     # --- Login protection (technical defaults; see README "Login protection") ---
     # Failed sign-ins allowed per window, counted separately for the source IP and
     # for the email address tried. Counters are shared through the database.
-    login_rate_window_seconds: int = Field(default=900, gt=0)
+    login_rate_window_seconds: int = Field(default=900, gt=0, le=MAX_LOGIN_RATE_WINDOW_SECONDS)
     login_max_failures_per_account: int = Field(default=10, gt=0)
     login_max_failures_per_ip: int = Field(default=50, gt=0)
     # Argon2 checks running at once in each API process, and how many more may wait.
@@ -69,7 +160,7 @@ class Settings(BaseSettings):
     login_throttle_hash_secret: SecretStr | None = Field(default=None, min_length=32)
 
     # --- Required room settings -----------------------------------------
-    room_name: str = Field(min_length=1)
+    room_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     office_timezone: str
     slot_minutes: int = Field(gt=0)
 
@@ -77,14 +168,14 @@ class Settings(BaseSettings):
     # Longest single booking. A provisional technical safeguard so one booking
     # cannot hold the room indefinitely; it is not company policy and can be
     # changed here. MAX_BOOKING_MINUTES below is the (optional) policy limit.
-    max_booking_duration_hours: int = Field(default=8, gt=0)
+    max_booking_duration_hours: int = Field(default=8, gt=0, le=MAX_BOOKING_DURATION_HOURS_LIMIT)
 
     # --- Optional booking rules (unset = not enforced) -------------------
     office_open: time | None = None
     office_close: time | None = None
     working_days: Annotated[list[str] | None, NoDecode] = None
     max_booking_minutes: int | None = Field(default=None, gt=0)
-    max_advance_days: int | None = Field(default=None, gt=0)
+    max_advance_days: int | None = Field(default=None, gt=0, le=MAX_ADVANCE_DAYS_LIMIT)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -93,6 +184,25 @@ class Settings(BaseSettings):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
+    @field_validator("cors_origins")
+    @classmethod
+    def _exact_origins(cls, value: list[str]) -> list[str]:
+        # Credentials are allowed for these origins, so each must be one exact
+        # origin: never "*" (Starlette would then echo any origin) or "null".
+        # The message names the entry's position, not its value, which could
+        # contain a user name or password.
+        canonical = []
+        for position, origin in enumerate(value, start=1):
+            normalized = _canonical_origin(origin)
+            if normalized is None:
+                raise ValueError(
+                    f"CORS_ORIGINS: entry {position} is not an exact origin; use "
+                    "scheme://host[:port] with http or https, and no user name, password, "
+                    "path, query or fragment (not * or null)"
+                )
+            canonical.append(normalized)
+        return canonical
+
     @field_validator("trusted_proxies", mode="before")
     @classmethod
     def _parse_proxies(cls, value: object) -> object:
@@ -100,9 +210,16 @@ class Settings(BaseSettings):
             value = [item.strip() for item in value.split(",") if item.strip()]
         if isinstance(value, list):
             try:
-                return [ip_network(item, strict=False) for item in value]
+                networks = [ip_network(item, strict=False) for item in value]
             except ValueError as exc:
                 raise ValueError(f"TRUSTED_PROXIES: {exc}") from exc
+            for network in networks:
+                if network.prefixlen == 0:
+                    raise ValueError(
+                        f"TRUSTED_PROXIES: {network} would trust every client's "
+                        "X-Forwarded-For header; list the proxies' own addresses"
+                    )
+            return networks
         return value
 
     @field_validator("working_days", mode="before")
@@ -114,12 +231,18 @@ class Settings(BaseSettings):
             unknown = [day for day in value if day not in WEEKDAYS]
             if unknown:
                 raise ValueError(f"unknown weekday(s) {unknown}; use any of {list(WEEKDAYS)}")
+            if not value:
+                raise ValueError(
+                    "WORKING_DAYS lists no weekday, so nothing could ever be booked; "
+                    "list at least one, or leave it unset for every day"
+                )
             return [day for day in WEEKDAYS if day in value]  # ordered, no duplicates
         return value
 
     @field_validator("office_timezone")
     @classmethod
     def _known_timezone(cls, value: str) -> str:
+        value = value.strip()
         try:
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -138,16 +261,26 @@ class Settings(BaseSettings):
         if (self.office_open is None) != (self.office_close is None):
             raise ValueError("set both OFFICE_OPEN and OFFICE_CLOSE, or neither")
         if self.office_open is not None and self.office_close is not None:
+            hours = (("OFFICE_OPEN", self.office_open), ("OFFICE_CLOSE", self.office_close))
+            # Checked first: comparing a time with an offset to one without raises TypeError.
+            for name, value in hours:
+                if value.tzinfo is not None:
+                    raise ValueError(f"{name} must be a plain HH:MM time without a UTC offset")
             if self.office_close <= self.office_open:
                 raise ValueError("OFFICE_CLOSE must be later than OFFICE_OPEN")
-            for name, value in (
-                ("OFFICE_OPEN", self.office_open),
-                ("OFFICE_CLOSE", self.office_close),
-            ):
-                if value.second or _minutes(value) % self.slot_minutes != 0:
+            for name, value in hours:
+                if value.second or value.microsecond or _minutes(value) % self.slot_minutes:
                     raise ValueError(f"{name} must fall on a {self.slot_minutes}-minute boundary")
         if self.max_booking_minutes is not None and self.max_booking_minutes % self.slot_minutes:
             raise ValueError("MAX_BOOKING_MINUTES must be a multiple of SLOT_MINUTES")
+        if (
+            self.max_booking_minutes is not None
+            and self.max_booking_minutes > self.max_booking_duration_hours * 60
+        ):
+            raise ValueError(
+                "MAX_BOOKING_MINUTES is longer than MAX_BOOKING_DURATION_HOURS allows, so it "
+                "would never apply; raise MAX_BOOKING_DURATION_HOURS if a longer policy is wanted"
+            )
         if self.max_booking_duration_hours * 60 < self.slot_minutes:
             raise ValueError("MAX_BOOKING_DURATION_HOURS must allow at least one slot")
         return self

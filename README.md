@@ -113,7 +113,7 @@ Notes:
 - Setting `is_active` to false on an employee ends their access immediately: the database
   deletes their sessions, so setting it back to true later does not revive old logins.
 - `--reset-password` in the seed script also deletes the employee's existing sessions.
-- Sessions last `SESSION_HOURS` (default 12).
+- Sessions last `SESSION_HOURS` (default 12, maximum 168, one week).
 - The cookie is marked `Secure` unless `SESSION_COOKIE_SECURE=false`. Keep it `true`
   anywhere served over HTTPS. For local development over plain http, set it to
   `false` in your `.env`.
@@ -128,12 +128,12 @@ technical safeguards, not approved policy; change them in `.env` (restart the AP
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `LOGIN_RATE_WINDOW_SECONDS` | `900` | Length of a counting window (15 minutes) |
+| `LOGIN_RATE_WINDOW_SECONDS` | `900` | Length of a counting window (15 minutes; at most `86400`, one day) |
 | `LOGIN_MAX_FAILURES_PER_ACCOUNT` | `10` | Failed attempts per email address per window |
 | `LOGIN_MAX_FAILURES_PER_IP` | `50` | Failed attempts per source address per window |
 | `LOGIN_HASH_CONCURRENCY` | `4` | Password checks running at once, per API process |
 | `LOGIN_HASH_QUEUE` | `32` | Further password checks allowed to wait, per API process |
-| `TRUSTED_PROXIES` | empty | Reverse proxies (IPs/CIDRs) whose `X-Forwarded-For` is believed |
+| `TRUSTED_PROXIES` | empty | Reverse proxies (IPs/CIDRs) whose `X-Forwarded-For` is believed; `0.0.0.0/0` and `::/0` are refused |
 | `LOGIN_THROTTLE_HASH_SECRET` | **none; required** | Key for hashing emails and addresses in the throttle table |
 
 - Every attempt is counted for the source address and for the email address tried,
@@ -323,7 +323,8 @@ All settings live in `.env` (see `.env.example` for the full list).
 |---|---|---|
 | `DATABASE_URL` | yes | PostgreSQL connection used by the API |
 | `TEST_DATABASE_URL` | for tests | Database used by the test suite |
-| `SESSION_HOURS` | no | Hours a login lasts (default 12) |
+| `CORS_ORIGINS` | no | Exact frontend origins allowed to call the API with cookies, comma-separated, as `scheme://host[:port]` (no `*`, `null`, path or trailing slash) |
+| `SESSION_HOURS` | no | Hours a login lasts (default 12, maximum 168) |
 | `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`) |
 | `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |
 | `MAX_REQUEST_BODY_BYTES` | no | Largest request body accepted, in bytes (default `65536`, minimum `1024`) |
@@ -331,11 +332,11 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `ROOM_NAME` | yes | Display name of the room |
 | `OFFICE_TIMEZONE` | yes | IANA time zone, e.g. `Asia/Kuwait` |
 | `SLOT_MINUTES` | yes | Slot length; must divide 24 hours evenly |
-| `MAX_BOOKING_DURATION_HOURS` | no | Technical maximum length of one booking, in hours (default 8; see below) |
+| `MAX_BOOKING_DURATION_HOURS` | no | Technical maximum length of one booking, in hours (default 8, at most 87,600,000; see below) |
 | `OFFICE_OPEN`, `OFFICE_CLOSE` | no | Bookable hours (`HH:MM`); set both or neither |
-| `WORKING_DAYS` | no | Bookable weekdays, e.g. `sun,mon,tue,wed,thu` |
-| `MAX_BOOKING_MINUTES` | no | Longest single booking |
-| `MAX_ADVANCE_DAYS` | no | How far ahead bookings are allowed |
+| `WORKING_DAYS` | no | Bookable weekdays, e.g. `sun,mon,tue,wed,thu` (at least one if set) |
+| `MAX_BOOKING_MINUTES` | no | Longest single booking (no more than `MAX_BOOKING_DURATION_HOURS` × 60) |
+| `MAX_ADVANCE_DAYS` | no | How far ahead bookings are allowed (at most 36,500) |
 
 The API refuses to start if a value is invalid. Restart it after changing `.env`.
 

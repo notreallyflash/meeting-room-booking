@@ -226,6 +226,19 @@ async def test_window_length_follows_configuration(
     assert_throttled(await browser.post(LOGIN, json=WRONG), window=60)
 
 
+async def test_throttling_works_at_the_maximum_window_of_86400_seconds(
+    client_from: ClientFrom, make_employee: EmployeeFactory, use_settings: SettingsSetter
+) -> None:
+    await make_employee()
+    use_settings(login_max_failures_per_account=1, login_rate_window_seconds=86_400)
+    browser = client_from()
+
+    assert (await browser.post(LOGIN, json=WRONG)).status_code == 401  # window opened in the DB
+    retry_after = assert_throttled(await browser.post(LOGIN, json=WRONG), window=86_400)
+
+    assert retry_after > 86_000  # computed from the full one-day window
+
+
 # --- Per-IP limit and source address -------------------------------------------------
 
 
