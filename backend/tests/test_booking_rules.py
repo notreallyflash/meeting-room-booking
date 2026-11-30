@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.bookings import rules
 from app.bookings.rules import BookingRuleError, validate_booking_time
 from app.bookings.schedule import build_intervals, day_bounds, operating_window
 from app.models import Booking
@@ -194,6 +195,72 @@ def test_booking_ending_at_midnight_does_not_count_as_the_next_day() -> None:
     thursday = FRIDAY - timedelta(days=1)
 
     check(kw(thursday, 23), kw(FRIDAY, 0), **WEEK)
+
+
+# --- Working-day check stays bounded however long a booking may be ---------------------
+
+ALL_WEEK = {"working_days": "sun,mon,tue,wed,thu,fri,sat"}
+# About 7,990 years: long enough that a booking until the year 9000 (about 61 million
+# hours from NOW) passes the earlier duration check and reaches the working-day loop,
+# yet well inside what timedelta can represent (about 2.4e10 hours).
+HUGE_MAX_HOURS = {"max_booking_duration_hours": 70_000_000}
+YEAR_9000 = datetime(9000, 1, 1, tzinfo=KUWAIT)  # local midnight, on the slot grid
+
+
+def test_an_extremely_long_booking_checks_at_most_seven_days(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    real_is_working_day = rules.is_working_day
+
+    def counting_is_working_day(day: date, settings: object) -> bool:
+        nonlocal calls
+        calls += 1
+        return real_is_working_day(day, settings)
+
+    monkeypatch.setattr(rules, "is_working_day", counting_is_working_day)
+    assert YEAR_9000 - kw(SUNDAY, 10) < timedelta(hours=70_000_000)  # reaches the loop
+
+    check(kw(SUNDAY, 10), YEAR_9000, **ALL_WEEK, **HUGE_MAX_HOURS)  # accepted
+
+    assert calls == 7  # one per weekday, not one per day of the ~2.5 million touched
+
+
+def test_a_long_booking_still_reports_its_earliest_non_working_day() -> None:
+    four_weeks_later = kw(SUNDAY + timedelta(days=28), 10)
+
+    message = rejected(kw(SUNDAY, 10), four_weeks_later, **WEEK, **HUGE_MAX_HOURS)
+
+    assert message == f"{FRIDAY:%A %d %B %Y} is not a working day."  # Friday 06 November 2026
+
+
+def test_a_booking_of_more_than_seven_days_is_accepted_when_every_day_is_a_working_day() -> None:
+    ten_days_later = kw(SUNDAY + timedelta(days=10), 10)
+
+    check(kw(SUNDAY, 10), ten_days_later, **ALL_WEEK, max_booking_duration_hours=24 * 11)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (kw(SUNDAY, 10), kw(SUNDAY, 11), None),  # one working day
+        (kw(FRIDAY - timedelta(days=1), 23), kw(FRIDAY, 0), None),  # ends at midnight
+        (
+            kw(FRIDAY - timedelta(days=1), 23),
+            kw(FRIDAY, 0, 30),
+            "Friday 06 November 2026 is not a working day.",
+        ),
+        (kw(FRIDAY, 10), kw(FRIDAY, 11), "Friday 06 November 2026 is not a working day."),
+    ],
+    ids=["working-day", "ends-at-midnight", "runs-past-midnight", "non-working-day"],
+)
+def test_short_bookings_get_exactly_the_same_working_day_result(
+    start: datetime, end: datetime, expected: str | None
+) -> None:
+    if expected is None:
+        check(start, end, **WEEK)
+    else:
+        assert rejected(start, end, **WEEK) == expected
 
 
 # --- Maximum duration and advance limit -------------------------------------------

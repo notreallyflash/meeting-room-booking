@@ -73,11 +73,15 @@ def validate_booking_time(
         raise BookingRuleError(f"A booking can be at most {max_hours} {unit} long.")
 
     if settings.working_days is not None:
-        day = local_start.date()
-        while day <= last_day:
+        # Weekdays repeat every 7 days, so checking the first 7 days the booking
+        # touches covers every later one, and finds the same earliest non-working
+        # day. The work stays constant however long the booking is allowed to be.
+        first_day = local_start.date()
+        days_touched = (last_day - first_day).days + 1
+        for offset in range(min(days_touched, 7)):
+            day = first_day + timedelta(days=offset)
             if not is_working_day(day, settings):
                 raise BookingRuleError(f"{day:%A %d %B %Y} is not a working day.")
-            day += timedelta(days=1)
 
     if settings.max_booking_minutes is not None:
         if duration > timedelta(minutes=settings.max_booking_minutes):
