@@ -94,6 +94,23 @@ async def test_sessions_work_at_the_maximum_lifetime_of_168_hours(
     assert (await client.get(ME)).status_code == 200
 
 
+@pytest.mark.parametrize("email", ["layla\x00@example.com", "\x00\x00\x00", EMAIL + "\x00"])
+async def test_a_nul_character_in_the_email_is_a_422_before_any_database_work(
+    client: AsyncClient, make_employee: EmployeeFactory, db: AsyncSession, email: str
+) -> None:
+    # Without this check the email lookup failed in PostgreSQL with a 500.
+    await make_employee()
+
+    response = await client.post(LOGIN, json={"email": email, "password": TEST_PASSWORD})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "email"]
+    assert "set-cookie" not in response.headers
+    # Refused during request validation: not even a throttle attempt was recorded.
+    assert await db.scalar(text("SELECT count(*) FROM login_throttles")) == 0
+    assert await db.scalar(select(func.count()).select_from(AuthSession)) == 0
+
+
 async def test_login_ignores_email_case_and_surrounding_spaces(
     client: AsyncClient, make_employee: EmployeeFactory
 ) -> None:

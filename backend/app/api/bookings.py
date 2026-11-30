@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, field_validator
 
+from app.api.validators import NoNul
 from app.auth.dependencies import CurrentEmployee
 from app.bookings import service
 from app.bookings.rules import BookingRuleError, validate_booking_time
@@ -25,10 +26,14 @@ class BookingCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX_LENGTH)
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX_LENGTH),
+        NoNul,
     ]
     description: Annotated[
-        str | None, StringConstraints(strip_whitespace=True, max_length=DESCRIPTION_MAX_LENGTH)
+        str | None,
+        StringConstraints(strip_whitespace=True, max_length=DESCRIPTION_MAX_LENGTH),
+        NoNul,
     ] = None
     # Must carry a UTC offset, e.g. 2026-12-01T10:00:00+03:00 or ...T07:00:00Z.
     start_at: AwareDatetime

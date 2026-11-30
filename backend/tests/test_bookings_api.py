@@ -160,6 +160,38 @@ async def test_malformed_fields_are_rejected(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"title": "Team\x00sync"},
+        {"title": "\x00"},
+        {"description": "Agenda\x00notes"},
+    ],
+    ids=["title", "title-only-nul", "description"],
+)
+async def test_nul_characters_are_rejected_before_the_database(
+    as_layla: AsyncClient, db: AsyncSession, change: dict[str, object]
+) -> None:
+    # PostgreSQL text cannot store NUL; without this check the insert failed with a 500.
+    response = await as_layla.post(BOOKINGS, json=payload() | change)
+
+    assert response.status_code == 422
+    field = next(iter(change))
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert "NUL" in response.json()["detail"][0]["msg"]
+    assert await db.scalar(select(func.count()).select_from(Booking)) == 0
+
+
+async def test_ordinary_text_including_unicode_is_still_accepted(as_layla: AsyncClient) -> None:
+    fields = {"title": "اجتماع الفريق – Q4 ✓", "description": "Line one\nLine two\ttabbed"}
+
+    response = await as_layla.post(BOOKINGS, json=payload() | fields)
+
+    assert response.status_code == 201
+    assert response.json()["title"] == fields["title"]
+    assert response.json()["description"] == fields["description"]
+
+
 async def test_missing_title_is_rejected(as_layla: AsyncClient) -> None:
     request = payload()
     del request["title"]

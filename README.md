@@ -119,6 +119,14 @@ Notes:
   `false` in your `.env`.
 - To require a signed-in employee on a new route, add a parameter of type
   `CurrentEmployee` (from `app.auth.dependencies`).
+- Cross-site request forgery: every `POST`, `PUT`, `PATCH` and `DELETE` that carries an
+  `Origin` header is refused with `403` unless that origin is listed in `CORS_ORIGINS`
+  (`Origin: null` is always refused). This check, not CORS, is the protection: CORS only
+  stops a foreign page from reading a response. Requests without `Origin` (curl, scripts)
+  are allowed, because they cannot carry a browser's session cookie by accident.
+  **Same-origin deployments must still list their public origin in `CORS_ORIGINS`**
+  (for example `https://rooms.example.com`): browsers send `Origin` on same-origin `POST`
+  and `DELETE` requests too, so without it every sign-in and booking is refused.
 
 ### Login protection
 
@@ -323,7 +331,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 |---|---|---|
 | `DATABASE_URL` | yes | PostgreSQL connection used by the API |
 | `TEST_DATABASE_URL` | for tests | Database used by the test suite |
-| `CORS_ORIGINS` | no | Exact frontend origins allowed to call the API with cookies, comma-separated, as `scheme://host[:port]` (no `*`, `null`, path or trailing slash) |
+| `CORS_ORIGINS` | no | Exact frontend origins allowed to call the API with cookies, comma-separated, as `scheme://host[:port]` (no `*`, `null`, path or trailing slash). Also the only origins allowed to make changes; include the public origin even when the frontend and API share it (see Authentication) |
 | `SESSION_HOURS` | no | Hours a login lasts (default 12, maximum 168) |
 | `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`) |
 | `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |

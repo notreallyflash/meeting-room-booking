@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.validators import NoNul
 from app.auth import password_login, sessions, throttle
 from app.auth.dependencies import CurrentEmployee
 from app.auth.passwords import MAX_PASSWORD_LENGTH
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 class LoginRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
+    email: Annotated[str, Field(min_length=3, max_length=320), NoNul]
     password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
 
 
