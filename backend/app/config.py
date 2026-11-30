@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     # Send the session cookie over HTTPS only. Turn off only for plain-HTTP local development.
     session_cookie_secure: bool = True
 
+    # --- Request size ------------------------------------------------------
+    # Largest request body accepted, in bytes. The biggest legitimate body (a booking
+    # with a 2000-character description) is under 13 KiB even fully JSON-escaped, so
+    # 64 KiB leaves ample room while keeping per-request memory small. The minimum
+    # keeps a typo from breaking login.
+    max_request_body_bytes: int = Field(default=64 * 1024, ge=1024)
+
     # --- Login protection (technical defaults; see README "Login protection") ---
     # Failed sign-ins allowed per window, counted separately for the source IP and
     # for the email address tried. Counters are shared through the database.

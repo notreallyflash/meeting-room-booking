@@ -7,6 +7,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth, availability, bookings, health
+from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
 
 
@@ -28,6 +29,8 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=f"{settings.room_name} booking API", version="0.1.0", lifespan=lifespan)
 
+    # Added first so it sits inside CORS: its 413/400 answers still get CORS headers.
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=settings.max_request_body_bytes)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

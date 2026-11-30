@@ -326,6 +326,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `SESSION_HOURS` | no | Hours a login lasts (default 12) |
 | `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`) |
 | `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |
+| `MAX_REQUEST_BODY_BYTES` | no | Largest request body accepted, in bytes (default `65536`, minimum `1024`) |
 | `LOGIN_*`, `TRUSTED_PROXIES` | no | Login throttling and proxy trust (see Login protection) |
 | `ROOM_NAME` | yes | Display name of the room |
 | `OFFICE_TIMEZONE` | yes | IANA time zone, e.g. `Asia/Kuwait` |
@@ -337,6 +338,23 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `MAX_ADVANCE_DAYS` | no | How far ahead bookings are allowed |
 
 The API refuses to start if a value is invalid. Restart it after changing `.env`.
+
+### Request size limit
+
+Every request body is limited to `MAX_REQUEST_BODY_BYTES` (64 KiB by default), checked
+before anything parses it. A declared `Content-Length` over the limit is refused at
+once without reading the body; otherwise the body is counted as it arrives and refused
+as soon as it passes the limit, so a missing or understated `Content-Length` (for
+example a chunked upload) cannot get around it. Oversized requests get
+`413 {"detail": "Request body is too large."}`, and a malformed `Content-Length` gets
+`400 {"detail": "Invalid Content-Length header."}`.
+
+The API only accepts small JSON bodies: the largest legitimate one, a booking with a
+2000-character description, is under 13 KiB even if every character is escaped. 64 KiB
+leaves a wide margin while keeping the memory any one request can claim small. Raising
+it trades more memory per request for headroom; there are no file uploads that would
+need more. A reverse proxy in front of the API should also cap body size (for example
+nginx `client_max_body_size`), so oversized uploads are stopped even earlier.
 
 ### Booking policies awaiting confirmation
 

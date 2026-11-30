@@ -122,6 +122,21 @@ def test_short_throttle_secret_is_rejected() -> None:
         make(login_throttle_hash_secret="x" * 31)
 
 
+def test_request_body_limit_defaults_to_64_kib_and_is_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MAX_REQUEST_BODY_BYTES", raising=False)
+    assert make().max_request_body_bytes == 65536
+
+    monkeypatch.setenv("MAX_REQUEST_BODY_BYTES", "131072")
+    assert make().max_request_body_bytes == 131072
+
+
+def test_request_body_limit_has_a_safe_minimum() -> None:
+    with pytest.raises(ValidationError):
+        make(max_request_body_bytes=1023)
+
+
 def test_required_settings_have_no_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("ROOM_NAME", "OFFICE_TIMEZONE", "SLOT_MINUTES", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
