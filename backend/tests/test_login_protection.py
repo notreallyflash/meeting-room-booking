@@ -264,6 +264,59 @@ async def test_ip_limit_stops_trying_many_different_emails(
     ).status_code == 401
 
 
+async def test_successful_logins_cannot_reset_failures_counted_against_the_ip(
+    client_from: ClientFrom,
+    make_employee: EmployeeFactory,
+    use_settings: SettingsSetter,
+    count_hashes: Callable[[], int],
+) -> None:
+    """An employee who guesses at colleagues' accounts between sign-ins to their own
+    still reaches the IP limit after exactly that many failures (MRB-SEC-11).
+    """
+    await make_employee()  # the insider's own account
+    use_settings(login_max_failures_per_ip=3, login_max_failures_per_account=100)
+    insider = client_from("198.51.100.70")
+
+    statuses = []
+    for n in range(3):
+        guess = {"email": f"colleague{n}@example.com", "password": "guess-password-1"}
+        statuses.append((await insider.post(LOGIN, json=guess)).status_code)
+        statuses.append((await insider.post(LOGIN, json=RIGHT)).status_code)
+
+    # Each success gave back only its own attempt, so the three failures still count
+    # and the next attempt is over the IP limit, even with the right password.
+    assert statuses == [401, 200, 401, 200, 401, 429]
+    assert_throttled(await insider.post(LOGIN, json=RIGHT))
+    assert count_hashes() == 5  # throttled attempts never reach Argon2
+    # The limit belongs to the address, not the account: elsewhere the employee signs in.
+    assert (await client_from("198.51.100.71").post(LOGIN, json=RIGHT)).status_code == 200
+
+
+async def test_a_success_refund_gives_back_only_its_own_reservation(db: AsyncSession) -> None:
+    settings = make_settings()
+    ip = "198.51.100.72"
+
+    def key(name: str) -> str:
+        return hmac.new(TEST_THROTTLE_SECRET.encode(), name.encode(), hashlib.sha256).hexdigest()
+
+    for n in range(1, 4):
+        # A failed guess at a colleague: reserved and never refunded.
+        await reserve_attempt(db, settings, ip=ip, email=f"colleague{n}@example.com")
+        await db.commit()
+        # A successful sign-in to the employee's own account: reserved, then refunded.
+        success = await reserve_attempt(db, settings, ip=ip, email=EMAIL)
+        await db.commit()
+        assert (await counters(db))[key(f"ip:{ip}")][1] == n + 1
+        await refund_attempt(db, success)
+        await db.commit()
+
+        stored = await counters(db)
+        assert stored[key(f"ip:{ip}")][1] == n  # exactly the failures so far
+        assert stored[key(f"account:{EMAIL}")][1] == 0  # the success left nothing behind
+        for earlier in range(1, n + 1):
+            assert stored[key(f"account:colleague{earlier}@example.com")][1] == 1
+
+
 async def test_forwarded_for_is_ignored_without_a_trusted_proxy(
     client_from: ClientFrom, use_settings: SettingsSetter
 ) -> None:
