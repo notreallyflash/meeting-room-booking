@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 import secrets
 import threading
 from collections.abc import AsyncIterator, Callable
@@ -626,6 +627,98 @@ async def test_the_api_refuses_to_start_without_a_secret(
         pass
 
 
+# --- Warning when an account goes over its limit (MRB-SEC-13) -------------------------------
+
+
+def limit_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.name == "app.auth.throttle" and record.levelno == logging.WARNING
+    ]
+
+
+async def test_crossing_the_account_limit_logs_one_warning_per_window(
+    client_from: ClientFrom,
+    make_employee: EmployeeFactory,
+    use_settings: SettingsSetter,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.auth.throttle")
+    await make_employee()
+    use_settings(login_max_failures_per_account=3)
+    for ip in ("198.51.100.101", "198.51.100.102", "198.51.100.103"):
+        assert (await client_from(ip).post(LOGIN, json=WRONG)).status_code == 401
+    assert limit_warnings(caplog) == []  # at the limit, not over it
+
+    assert_throttled(await client_from("198.51.100.104").post(LOGIN, json=WRONG))
+    (first,) = limit_warnings(caplog)
+
+    # Further refused attempts in the same window, even the right password, repeat nothing.
+    for ip in ("198.51.100.105", "198.51.100.101"):
+        assert_throttled(await client_from(ip).post(LOGIN, json=WRONG))
+    assert_throttled(await client_from("198.51.100.105").post(LOGIN, json=RIGHT))
+    assert limit_warnings(caplog) == [first]
+
+    # Only the request that crossed the limit is named, and only as the trigger.
+    assert first.account_key_prefix == counter_key(f"account:{EMAIL}")[:12]
+    assert first.triggering_request_source_ip == "198.51.100.104"
+    message = first.getMessage()
+    assert "Triggering request's source IP: 198.51.100.104" in message
+    assert "may have come from other addresses" in message
+    for earlier in ("198.51.100.101", "198.51.100.102", "198.51.100.103"):
+        assert earlier not in message
+
+    # A new fixed window can be reported again.
+    await shift_windows_back(db, 901)
+    for ip in ("198.51.100.106", "198.51.100.107", "198.51.100.108"):
+        assert (await client_from(ip).post(LOGIN, json=WRONG)).status_code == 401
+    assert_throttled(await client_from("198.51.100.109").post(LOGIN, json=WRONG))
+    assert len(limit_warnings(caplog)) == 2
+    second = limit_warnings(caplog)[1]
+    assert second.account_key_prefix == first.account_key_prefix
+    assert second.window_start != first.window_start
+    assert second.triggering_request_source_ip == "198.51.100.109"
+
+
+async def test_the_warning_contains_no_email_password_or_full_key(
+    client_from: ClientFrom,
+    use_settings: SettingsSetter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.auth.throttle")
+    use_settings(login_max_failures_per_account=1)
+    attempt = {"email": "Secret.Person@Example.com", "password": "hunter2-very-secret"}
+    for ip in ("198.51.100.111", "198.51.100.112"):
+        await client_from(ip).post(LOGIN, json=attempt)
+
+    (record,) = limit_warnings(caplog)
+    logged = record.getMessage() + " " + " ".join(str(value) for value in vars(record).values())
+    for raw in ("secret.person", "Secret.Person", "example.com", "hunter2"):
+        assert raw not in logged
+    full_key = counter_key("account:secret.person@example.com")
+    assert full_key not in logged
+    assert full_key[:12] in logged
+
+
+async def test_a_crossing_that_is_rolled_back_logs_nothing(
+    db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.auth.throttle")
+    settings = make_settings(login_max_failures_per_account=1)
+    await reserve_attempt(db, settings, ip="198.51.100.113", email=EMAIL)
+    await db.commit()
+
+    crossing = await reserve_attempt(db, settings, ip="198.51.100.114", email=EMAIL)
+    assert crossing.account_limit_crossed is not None
+    assert limit_warnings(caplog) == []  # reserving never logs; only a committed one is reported
+    await db.rollback()
+
+    assert (await counters(db))[counter_key(f"account:{EMAIL}")][1] == 1  # still at the limit
+    assert limit_warnings(caplog) == []
+
+
 # --- Concurrency -------------------------------------------------------------------------
 
 
@@ -645,6 +738,25 @@ async def test_concurrent_attempts_cannot_exceed_the_limit(
     statuses = sorted(response.status_code for response in responses)
     assert statuses == [401] * 3 + [429] * 7
     assert count_hashes() == 3
+
+
+async def test_concurrent_attempts_log_the_account_limit_warning_once(
+    client_from: ClientFrom,
+    make_employee: EmployeeFactory,
+    use_settings: SettingsSetter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.auth.throttle")
+    await make_employee()
+    use_settings(login_max_failures_per_account=3, login_hash_concurrency=8)
+
+    responses = await asyncio.gather(
+        *(client_from(f"203.0.113.{120 + n}").post(LOGIN, json=WRONG) for n in range(10))
+    )
+
+    assert sorted(r.status_code for r in responses) == [401] * 3 + [429] * 7
+    (warning,) = limit_warnings(caplog)  # exactly one, whichever request crossed
+    assert warning.triggering_request_source_ip in {f"203.0.113.{120 + n}" for n in range(10)}
 
 
 async def test_concurrent_attempts_from_one_ip_cannot_exceed_its_limit(

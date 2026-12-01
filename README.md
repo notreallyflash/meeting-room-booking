@@ -154,9 +154,24 @@ technical safeguards, not approved policy; change them in `.env` (restart the AP
 - A successful login does not count, so colleagues sharing one office address are not
   throttled by each other's sign-ins. Counters reset when their window passes; nothing
   is ever locked permanently.
-- Trade-off: someone who knows an employee's email can deliberately use up that
-  account's failures and delay that employee's sign-in for up to one window. The
-  per-account limit is set fairly high (10) to make accidental throttling unlikely.
+- **Residual limitation (account lockout).** Someone who knows an employee's email can
+  deliberately use up that account's allowance: with the defaults, 10 failed attempts
+  in a 15-minute window, after which the next sign-in attempt for that email is
+  refused, even with the right password. Repeating this in each new window can
+  prevent that employee from signing in for as long as it continues, and one source
+  address can do it to several employees. Sessions that are already signed in are not
+  revoked by it. This comes from password-only sign-in: the account limit is what
+  stops passwords being guessed from many addresses, and the server cannot tell the
+  employee's own attempt from an attacker's. It is a known limitation, not solved by
+  the application. The per-account limit is set fairly high (10) to make accidental
+  throttling unlikely.
+- When an account first goes over its limit in a window, the API logs one warning
+  (logger `app.auth.throttle`). It names the account only by the first 12 characters
+  of its HMAC key (never the email or password), the window's start time, and the
+  source IP of the request that crossed the limit. That IP is only the triggering
+  request's address: earlier failures in the window may have come from other
+  addresses, so it does not identify who caused the lockout. In rare cases a login
+  refund in the same window causes a second warning with the same key and window.
 - Counters are stored in PostgreSQL (`login_throttles`), so they are shared by every
   API process and instance that uses the same database. Only HMAC-SHA256 values of
   the address and email are stored (keyed with `LOGIN_THROTTLE_HASH_SECRET`). Expired

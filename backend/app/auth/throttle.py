@@ -28,6 +28,7 @@ counter of a newer window.
 
 import hashlib
 import hmac
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -49,6 +50,11 @@ TrustedProxies = Sequence[IPv4Network | IPv6Network]
 # request can trigger stays bounded however many rows have expired.
 EXPIRED_CLEANUP_BATCH_SIZE = 100
 
+logger = logging.getLogger(__name__)
+# Hex characters of an account's HMAC key shown in log events: enough to correlate
+# events, and like the full key, useless for testing guessed emails without the secret.
+LOG_KEY_PREFIX_LENGTH = 12
+
 
 class ThrottleNotConfigured(RuntimeError):
     """LOGIN_THROTTLE_HASH_SECRET is not set."""
@@ -60,6 +66,10 @@ class Reservation:
 
     counters: tuple[tuple[str, datetime], ...] = field(default=())
     retry_after: int | None = None  # set when a limit is exceeded: seconds to wait
+    # (account key hash, window start), set only on the attempt that took its account
+    # counter from exactly the limit to one over it. Logged by report_account_limit_crossed
+    # once the reservation has been committed, never before.
+    account_limit_crossed: tuple[str, datetime] | None = None
 
     @property
     def throttled(self) -> bool:
@@ -154,7 +164,10 @@ async def reserve_attempt(
     expired = LoginThrottle.window_start <= func.now() - window
     retry_after = None
     counters: list[tuple[str, datetime]] = []
-    for key_hash, limit in _keys(ip, email, settings):
+    crossed: tuple[str, datetime] | None = None
+    keys = _keys(ip, email, settings)
+    account_key = keys[-1][0]
+    for key_hash, limit in keys:
         upsert = (
             insert(LoginThrottle)
             .values(key_hash=key_hash, window_start=func.now(), attempts=1)
@@ -176,6 +189,10 @@ async def reserve_attempt(
         )
         attempts, window_start, seconds_left = (await db.execute(upsert)).one()
         counters.append((key_hash, window_start))
+        if key_hash == account_key and attempts == limit + 1:
+            # The upsert holds this row's lock until commit, so of all concurrent
+            # attempts exactly one sees the counter step from the limit to one over it.
+            crossed = (key_hash, window_start)
         if attempts > limit:
             wait = max(1, int(seconds_left))
             retry_after = max(retry_after or 0, wait)
@@ -191,7 +208,45 @@ async def reserve_attempt(
         .with_for_update(skip_locked=True)
     )
     await db.execute(delete(LoginThrottle).where(LoginThrottle.key_hash.in_(expired_keys)))
-    return Reservation(counters=tuple(counters), retry_after=retry_after)
+    return Reservation(
+        counters=tuple(counters), retry_after=retry_after, account_limit_crossed=crossed
+    )
+
+
+def report_account_limit_crossed(reservation: Reservation, ip: str) -> None:
+    """Log a warning if this attempt took an account over its limit.
+
+    Call only after the reservation has been committed, so an attempt that was
+    rolled back never produces an event. Only the attempt that steps the counter from
+    the limit to one over it carries the crossing, so this is not repeated for every
+    refused attempt after it, and concurrent attempts cannot all report it. One rare
+    exception: an attempt allowed just before the crossing may succeed (or be turned
+    away by the hashing gate) just after it, and its refund puts the counter back at
+    the limit, so the next attempt crosses again. That second event has the same key
+    prefix and window start, so the two are easy to recognise as one.
+
+    The event names the account only by a prefix of its HMAC key and never contains
+    the email or password. `ip` is the source address of the request that crossed
+    the limit; earlier failures in the window may have come from other addresses.
+    """
+    if reservation.account_limit_crossed is None:
+        return
+    key_hash, window_start = reservation.account_limit_crossed
+    key_prefix = key_hash[:LOG_KEY_PREFIX_LENGTH]
+    logger.warning(
+        "Login throttle: account limit exceeded for account key %s in the window "
+        "starting %s; new sign-in attempts for it are refused while it remains over its limit. "
+        "Triggering request's source IP: %s (earlier failed attempts in this window "
+        "may have come from other addresses).",
+        key_prefix,
+        window_start.isoformat(),
+        ip,
+        extra={
+            "account_key_prefix": key_prefix,
+            "window_start": window_start.isoformat(),
+            "triggering_request_source_ip": ip,
+        },
+    )
 
 
 async def refund_attempt(db: AsyncSession, reservation: Reservation) -> None:

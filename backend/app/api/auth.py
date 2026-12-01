@@ -48,6 +48,7 @@ async def login(
     ip = throttle.client_ip(request, settings.trusted_proxies)
     reservation = await throttle.reserve_attempt(db, settings, ip=ip, email=body.email)
     await db.commit()
+    throttle.report_account_limit_crossed(reservation, ip)  # only once it is committed
     if reservation.throttled:
         # Same answer whether or not the email belongs to an employee.
         raise HTTPException(
