@@ -1,8 +1,11 @@
 """Login throttling: temporary limits on failed sign-ins, shared by all API processes.
 
-Every attempt is counted twice: once for the source IP and once for the email
-address tried (whether or not that employee exists, so a 429 reveals nothing).
-The counters live in PostgreSQL, so every worker and instance using the same
+Every attempt is counted against the source IP first. If that IP is within its
+limit, the attempt is also counted against the email address tried (whether or
+not that employee exists, so a 429 reveals nothing). An attempt refused for its
+IP is not counted against the email, so a client already over its IP limit cannot
+create a counter for every new address it tries, nor use up an employee's account
+limit. The counters live in PostgreSQL, so every worker and instance using the same
 database shares them, and each is raised with a single atomic upsert before any
 password hashing happens. Under concurrent requests exactly the allowed number
 get through; a throttled request never reaches Argon2.
@@ -14,7 +17,8 @@ Counters use a fixed window: the first attempt starts it, and once it has passed
 the next attempt starts a new one at 1. Nothing is ever locked permanently.
 
 Only an HMAC-SHA256 of "ip:<address>" or "account:<email>" is stored, keyed with
-LOGIN_THROTTLE_HASH_SECRET, and expired rows are deleted. Without the secret, a
+LOGIN_THROTTLE_HASH_SECRET, and expired rows are deleted, at most
+EXPIRED_CLEANUP_BATCH_SIZE per attempt. Without the secret, a
 database dump cannot be used to test guessed emails or addresses offline.
 
 A refund matches both the key and the exact window its reservation was made in,
@@ -39,6 +43,11 @@ from app.config import Settings
 from app.models import LoginThrottle
 
 TrustedProxies = Sequence[IPv4Network | IPv6Network]
+
+# Most expired counters one login attempt deletes. Each attempt creates at most two
+# counters, so cleanup still keeps ahead of new rows, while the work any single
+# request can trigger stays bounded however many rows have expired.
+EXPIRED_CLEANUP_BATCH_SIZE = 100
 
 
 class ThrottleNotConfigured(RuntimeError):
@@ -115,7 +124,11 @@ def _hash(key: str, settings: Settings) -> str:
 
 
 def _keys(ip: str, email: str, settings: Settings) -> list[tuple[str, int]]:
-    """(key hash, failure limit) pairs. The order is fixed so locks are always taken alike."""
+    """(key hash, failure limit) pairs, the IP first.
+
+    The order is fixed so locks are always taken alike, and so that an attempt over
+    the IP limit is refused before its email is counted (see reserve_attempt).
+    """
     return [
         (_hash(_ip_key(ip), settings), settings.login_max_failures_per_ip),
         (
@@ -129,6 +142,10 @@ async def reserve_attempt(
     db: AsyncSession, settings: Settings, *, ip: str, email: str
 ) -> Reservation:
     """Count this attempt against the IP and the email, and say whether it may go ahead.
+
+    The IP is counted first. Once it is over its limit the attempt is refused
+    without counting the email, so the reservation then holds only the IP counter
+    and Retry-After is the time left in the IP's window.
 
     The caller must commit straight away, before any slow work, so that other
     processes see the reservation. Keep the returned Reservation to refund it.
@@ -162,10 +179,17 @@ async def reserve_attempt(
         if attempts > limit:
             wait = max(1, int(seconds_left))
             retry_after = max(retry_after or 0, wait)
+            break  # refused: no later counter (the email, after the IP) is charged
 
-    # Housekeeping: drop expired counters. SKIP LOCKED means this never waits for,
-    # or deadlocks with, another request that is updating one of them.
-    expired_keys = select(LoginThrottle.key_hash).where(expired).with_for_update(skip_locked=True)
+    # Housekeeping: drop expired counters, a bounded batch at a time. SKIP LOCKED
+    # means this never waits for, or deadlocks with, another request that is
+    # updating one of them.
+    expired_keys = (
+        select(LoginThrottle.key_hash)
+        .where(expired)
+        .limit(EXPIRED_CLEANUP_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
+    )
     await db.execute(delete(LoginThrottle).where(LoginThrottle.key_hash.in_(expired_keys)))
     return Reservation(counters=tuple(counters), retry_after=retry_after)
 

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
 from app import main
-from app.auth import password_login
+from app.auth import password_login, throttle
 from app.auth.throttle import ThrottleNotConfigured, client_ip, refund_attempt, reserve_attempt
 from app.config import Settings
 from app.main import app
@@ -317,6 +317,46 @@ async def test_a_success_refund_gives_back_only_its_own_reservation(db: AsyncSes
             assert stored[key(f"account:colleague{earlier}@example.com")][1] == 1
 
 
+async def test_requests_over_the_ip_limit_do_not_count_against_any_email(
+    client_from: ClientFrom,
+    make_employee: EmployeeFactory,
+    use_settings: SettingsSetter,
+    db: AsyncSession,
+) -> None:
+    await make_employee()
+    use_settings(login_max_failures_per_ip=2, login_max_failures_per_account=2)
+    employee_browser = client_from("198.51.100.81")
+    assert (await employee_browser.post(LOGIN, json=WRONG)).status_code == 401  # 1 of 2
+
+    attacker = client_from("198.51.100.80")
+    for n in range(2):  # the attacker's address reaches its limit
+        guess = {"email": f"guess{n}@example.com", "password": "guess-password-1"}
+        assert (await attacker.post(LOGIN, json=guess)).status_code == 401
+    before = await counters(db)
+
+    # Over the IP limit: new addresses, the employee's address, even the right password.
+    for n in range(2, 5):
+        guess = {"email": f"guess{n}@example.com", "password": "guess-password-1"}
+        assert_throttled(await attacker.post(LOGIN, json=guess))
+    assert_throttled(await attacker.post(LOGIN, json=WRONG))
+    assert_throttled(await attacker.post(LOGIN, json=RIGHT))
+
+    after = await counters(db)
+    attacker_ip = counter_key("ip:198.51.100.80")
+    assert set(after) == set(before)  # no counter was created for any new address
+    for n in range(2, 5):
+        assert counter_key(f"account:guess{n}@example.com") not in after
+    assert {k: v for k, v in after.items() if k != attacker_ip} == {
+        k: v for k, v in before.items() if k != attacker_ip
+    }  # every email counter, the employee's included, is exactly as it was
+    assert after[attacker_ip][1] == before[attacker_ip][1] + 5  # the IP still counts them
+
+    # From allowed addresses the employee's account limit works as usual: the refused
+    # attempts used none of it, so the second failure is allowed and the third is not.
+    assert (await employee_browser.post(LOGIN, json=WRONG)).status_code == 401  # 2 of 2
+    assert_throttled(await client_from("198.51.100.82").post(LOGIN, json=WRONG))
+
+
 async def test_forwarded_for_is_ignored_without_a_trusted_proxy(
     client_from: ClientFrom, use_settings: SettingsSetter
 ) -> None:
@@ -439,12 +479,37 @@ async def test_expired_counters_are_deleted(client_from: ClientFrom, db: AsyncSe
     assert len(rows) == 2  # only the new attempt's counters remain
 
 
+async def test_expired_counters_are_deleted_in_bounded_batches(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(throttle, "EXPIRED_CLEANUP_BATCH_SIZE", 2)
+    settings = make_settings()
+    for n in range(3):  # six counters: an IP and an email for each attempt
+        await reserve_attempt(db, settings, ip=f"198.51.100.{90 + n}", email=f"old{n}@example.com")
+        await db.commit()
+    await shift_windows_back(db, 901)  # all six expire
+
+    expired_left = []
+    for _ in range(4):
+        await reserve_attempt(db, settings, ip="198.51.100.99", email="current@example.com")
+        await db.commit()
+        expired_left.append(len(await counters(db)) - 2)  # minus the two live counters
+
+    # At most one batch (2) per attempt, and repeated attempts clear them all.
+    assert expired_left == [4, 2, 0, 0]
+
+
 # --- Refunds are tied to their window ----------------------------------------------------
 
 
 async def counters(db: AsyncSession) -> dict[str, tuple[datetime, int]]:
     rows = await db.execute(select(LoginThrottle).execution_options(populate_existing=True))
     return {row.key_hash: (row.window_start, row.attempts) for row in rows.scalars()}
+
+
+def counter_key(name: str) -> str:
+    """The stored key for "ip:<address>" or "account:<email>" under the test secret."""
+    return hmac.new(TEST_THROTTLE_SECRET.encode(), name.encode(), hashlib.sha256).hexdigest()
 
 
 async def test_refund_within_the_same_window_gives_one_attempt_back(db: AsyncSession) -> None:
@@ -580,6 +645,34 @@ async def test_concurrent_attempts_cannot_exceed_the_limit(
     statuses = sorted(response.status_code for response in responses)
     assert statuses == [401] * 3 + [429] * 7
     assert count_hashes() == 3
+
+
+async def test_concurrent_attempts_from_one_ip_cannot_exceed_its_limit(
+    client_from: ClientFrom,
+    use_settings: SettingsSetter,
+    count_hashes: Callable[[], int],
+    db: AsyncSession,
+) -> None:
+    use_settings(
+        login_max_failures_per_ip=3, login_max_failures_per_account=100, login_hash_concurrency=8
+    )
+
+    responses = await asyncio.gather(
+        *(
+            client_from("198.51.100.85").post(
+                LOGIN, json={"email": f"guess{n}@example.com", "password": "wrong-password-1"}
+            )
+            for n in range(10)
+        )
+    )
+
+    statuses = sorted(response.status_code for response in responses)
+    assert statuses == [401] * 3 + [429] * 7
+    assert count_hashes() == 3
+    # The IP's counter, plus one email counter for each of the three attempts allowed.
+    stored = await counters(db)
+    assert len(stored) == 4
+    assert stored[counter_key("ip:198.51.100.85")][1] == 10
 
 
 async def test_argon2_concurrency_is_bounded_and_overflow_gets_503(

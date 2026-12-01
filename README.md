@@ -145,10 +145,12 @@ technical safeguards, not approved policy; change them in `.env` (restart the AP
 | `TRUSTED_PROXIES` | empty | Reverse proxies (IPs/CIDRs) whose `X-Forwarded-For` is believed; `0.0.0.0/0` and `::/0` are refused |
 | `LOGIN_THROTTLE_HASH_SECRET` | **none; required** | Key for hashing emails and addresses in the throttle table |
 
-- Every attempt is counted for the source address and for the email address tried,
-  whether or not that employee exists. Over either limit, login answers `429` with a
-  `Retry-After` header and does not check the password, even a correct one. The answer
-  is the same for unknown and existing emails.
+- Every attempt is counted for the source address and, unless that address is already
+  over its limit, for the email address tried, whether or not that employee exists.
+  Over either limit, login answers `429` with a `Retry-After` header and does not check
+  the password, even a correct one. The answer is the same for unknown and existing
+  emails. An attempt refused for its address is not counted against the email, so it
+  neither adds a counter for every new address tried nor uses up an employee's limit.
 - A successful login does not count, so colleagues sharing one office address are not
   throttled by each other's sign-ins. Counters reset when their window passes; nothing
   is ever locked permanently.
@@ -159,8 +161,9 @@ technical safeguards, not approved policy; change them in `.env` (restart the AP
   API process and instance that uses the same database. Only HMAC-SHA256 values of
   the address and email are stored (keyed with `LOGIN_THROTTLE_HASH_SECRET`). Expired
   counters are deleted during later login requests: each login attempt also removes
-  any counters whose window has passed. There is no scheduled cleanup task, so expired
-  rows remain until the next login attempt. A refund for a successful login only
+  up to 100 counters whose window has passed, so no single request does unbounded
+  cleanup work. There is no scheduled cleanup task, so expired rows remain until later
+  login attempts remove them. A refund for a successful login only
   touches the counter window it was charged in, never a newer one.
 - The password-check limit is per process: with N worker processes, up to
   N × `LOGIN_HASH_CONCURRENCY` checks can run in total. Beyond the queue, login answers
@@ -176,7 +179,7 @@ the rest of `.env`, and never print or log it. Every API process and instance th
 shares the database must use the same value, or each would keep its own counters and
 the limits would not add up. Changing it (for example after a leak) is safe: existing
 counters stop matching, so everyone starts again from zero. The old rows are no longer
-used and are deleted by the first login attempt after their window has passed (there
+used and are deleted by later login attempts once their window has passed (there
 is no scheduled cleanup task). The only effect is that anyone currently throttled is
 released early.
 
