@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Depends
 from pydantic import Field, SecretStr, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -87,6 +88,16 @@ def _is_local_http_origin(origin: str) -> bool:
         return True
     try:
         return ip_address(host).is_loopback  # 127.0.0.0/8 and ::1
+    except ValueError:
+        return False
+
+
+def _is_local_host(host: str | None) -> bool:
+    """True when a database host is this machine: unset (local socket), localhost or loopback."""
+    if host is None or host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False
 
@@ -248,6 +259,30 @@ class Settings(BaseSettings):
 
     @field_validator("database_url", "test_database_url")
     @classmethod
+    def _asyncpg_driver(cls, value: str | None) -> str | None:
+        # The engine is created at the first request that needs the database. With any
+        # other scheme (postgresql:// as Neon prints it, postgres://) SQLAlchemy cannot
+        # load a driver there, so the API would start, pass the liveness check, and
+        # answer every database request (sign-in included) with 500. Refuse at start-up
+        # instead; never echo the URL, which holds the password. Parsed the way the
+        # engine parses it, so an unparsable URL (a bad port, say) is refused too.
+        if value is None:
+            return None
+        try:
+            drivername = make_url(value).drivername
+        except Exception:  # the parser's message could include part of the URL
+            drivername = None
+        if drivername != "postgresql+asyncpg":
+            raise ValueError(
+                "the database URL must be a valid URL starting with postgresql+asyncpg:// "
+                "(the driver this app uses); a URL copied from Neon starts with "
+                "postgresql:// and needs its scheme changed and ?ssl=verify-full "
+                "(DEPLOYMENT.md, section 4)"
+            )
+        return value
+
+    @field_validator("database_url", "test_database_url")
+    @classmethod
     def _asyncpg_ssl_parameters(cls, value: str | None) -> str | None:
         # Hosted providers (Neon) hand out libpq-style URLs ending in
         # ?sslmode=require&channel_binding=require. SQLAlchemy passes query
@@ -262,6 +297,28 @@ class Settings(BaseSettings):
                     "the database URL uses libpq parameters (sslmode / channel_binding) "
                     "that asyncpg does not accept; use ?ssl=verify-full instead"
                 )
+        return value
+
+    @field_validator("database_url", "test_database_url")
+    @classmethod
+    def _remote_database_needs_verified_tls(cls, value: str | None) -> str | None:
+        # Without an ssl parameter, asyncpg uses sslmode=prefer: it tries TLS, and when
+        # that attempt fails for any reason before authentication (a wrong password,
+        # database or role) it retries WITHOUT TLS. Neon then refuses with "connection is
+        # insecure (try using 'sslmode=require')", which hides the real error. A query
+        # that is lost (joined with & instead of ?, or percent-encoded) has the same
+        # effect. So a database on another machine must get ssl=verify-full once parsed:
+        # encryption, certificate and host name verification, and no plaintext retry.
+        # Only this machine (local development, tests) may go without. Never echoes the URL.
+        if value is None:
+            return None
+        url = make_url(value)  # parseable: checked by _asyncpg_driver above
+        if not _is_local_host(url.host) and url.query.get("ssl") != "verify-full":
+            raise ValueError(
+                "a database on another machine needs ?ssl=verify-full at the end of the URL "
+                "(after the database name, introduced by ?): without it asyncpg may connect "
+                "without TLS (DEPLOYMENT.md, section 4)"
+            )
         return value
 
     @field_validator("cors_origins", mode="before")

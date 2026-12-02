@@ -468,7 +468,7 @@ def test_rejected_secret_and_database_url_are_not_shown_in_errors() -> None:
 
     password = secrets.token_urlsafe(12)
     with pytest.raises(ValidationError) as rejected_other_field:
-        make(database_url=f"postgresql://u:{password}@h/x", slot_minutes=7)
+        make(database_url=f"postgresql+asyncpg://u:{password}@h/x?ssl=verify-full", slot_minutes=7)
     assert password not in str(rejected_other_field.value)
 
 

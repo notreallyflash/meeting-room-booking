@@ -1,11 +1,13 @@
 """Database engine, session factory and the declarative base for models."""
 
+import os
 from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy import MetaData
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -49,6 +51,34 @@ def create_engine_for(url: str) -> AsyncEngine:
         url,
         pool_pre_ping=True,
         connect_args={"timeout": CONNECT_TIMEOUT_SECONDS},
+    )
+
+
+# asyncpg's SSL mode names. Any other value is reported as "other", never echoed.
+_SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+
+
+def database_tls_summary(url: str) -> str:
+    """One log line on how the database connection will be secured, safe to print.
+
+    Names only the driver, the ssl parameter's value (a known mode name, or
+    "absent"/"other"), whether PGSSLMODE is set, and whether PGSSLROOTCERT is set
+    and names a readable file. Never the host, user, password, database or URL.
+    """
+    parsed = make_url(url)
+    ssl = parsed.query.get("ssl")
+    ssl_text = "absent" if ssl is None else ssl if ssl in _SSL_MODES else "other"
+    root = os.environ.get("PGSSLROOTCERT")
+    if not root:
+        root_text = "unset"
+    elif os.path.isfile(root) and os.access(root, os.R_OK):
+        root_text = "readable"
+    else:
+        root_text = "NOT READABLE"
+    pgsslmode = "set" if os.environ.get("PGSSLMODE") else "unset"
+    return (
+        f"Database TLS: driver={parsed.drivername} ssl={ssl_text} "
+        f"PGSSLROOTCERT={root_text} PGSSLMODE={pgsslmode}"
     )
 
 

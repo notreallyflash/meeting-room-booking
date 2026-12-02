@@ -1,5 +1,6 @@
 """FastAPI application entry point. Run with: uvicorn app.main:app --reload"""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import auth, availability, bookings, health, registration
 from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
+from app.db import database_tls_summary
 from app.frontend import install_frontend
 from app.origin_check import OriginCheckMiddleware
 from app.security_headers import SecurityHeadersMiddleware
@@ -33,6 +35,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             "REGISTRATION_ENABLED=true needs these settings too: "
             f"{', '.join(missing)} (see README, Registration)."
         )
+    # Through uvicorn's logger so it appears next to its start-up lines. Holds no
+    # host, user, password or URL (see database_tls_summary).
+    logging.getLogger("uvicorn.error").info(database_tls_summary(settings.database_url))
     yield
 
 

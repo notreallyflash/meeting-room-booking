@@ -27,9 +27,25 @@ Docker image's sign-in and booking flow; and `ssl=verify-full` connections
 (section 4). The schema needs no extension on either version. Use client tools
 (`pg_dump`, `psql`) of at least the server's major version: section 6.
 
-Nothing in this document has been run against Render, Neon or Brevo yet. Every
-step marked **VERIFY** must be checked on the real services before the
-supervisor is given the address.
+**Status (2026-12-02).** The Render service is deployed at
+**`https://meeting-room-booking-zzjb.onrender.com`**. Render appended `-zzjb` to
+the service name, so wherever this document says `https://<service>.onrender.com`,
+use that exact address. Read-only checks of the public site from outside showed:
+* `/api/v1/health/live` answers 200;
+* the security headers (HSTS, CSP) are present, and `/openapi.json` is 404;
+* registration is off;
+* `CORS_ORIGINS` accepts the `-zzjb` origin and refuses the address without it;
+* `/api/v1/health` and sign-in first answered **500**. That is the behaviour of
+  a `DATABASE_URL` that does not start with `postgresql+asyncpg://` (section 4),
+  which the API now refuses at start-up.
+* After the URL was changed, `/api/v1/health` reported `database: unavailable`,
+  and Render logged `connection is insecure (try using 'sslmode=require')`.
+  That is the behaviour of a URL whose `ssl=verify-full` does not reach the
+  driver (section 4), which the API now also refuses at start-up.
+
+Neon and Brevo have not been tested from this repository. Every step marked
+**VERIFY** must be checked on the real services before the supervisor is given
+the address.
 
 ---
 
@@ -59,8 +75,8 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 |---|---|
 | `DATABASE_URL` | Neon **direct** endpoint, converted (section 4), ending in `?ssl=verify-full`. Secret. |
 | `PGSSLROOTCERT` | `/etc/ssl/certs/ca-certificates.crt` (the image's CA bundle). **Required**: without it no database connection can be made (section 4). Not a secret; already in `render.yaml`. |
-| `CORS_ORIGINS` | `https://<service>.onrender.com`, exactly, with no trailing slash. |
-| `APP_BASE_URL` | The same origin. |
+| `CORS_ORIGINS` | The address Render shows on the service page, exactly, with no trailing slash: `https://meeting-room-booking-zzjb.onrender.com` (note the `-zzjb` suffix Render added). |
+| `APP_BASE_URL` | The same origin, character for character. It becomes the start of every verification link. If it is wrong, links point to a site that does not exist, or the API refuses to start once registration is on. |
 | `SESSION_COOKIE_SECURE` | `true` |
 | `API_DOCS_ENABLED` | `false` |
 | `HSTS_SECONDS` | `31536000` |
@@ -165,9 +181,35 @@ libraries), change the scheme and the query:
 postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verify-full
 ```
 
+* **Check the URL before pasting it into Render** with the checker. It
+  connects to nothing and never prints, logs or saves the URL. It reads the URL
+  at a hidden prompt (not from the command line, so it stays out of shell
+  history). It checks the scheme, the user and password, the direct (not
+  `-pooler`) Neon host, the port, the plain database name, `ssl=verify-full`
+  with nothing else in the query, and that the driver receives
+  `ssl=verify-full`:
+  ```powershell
+  cd backend
+  .venv\Scripts\python -m app.check_database_url    # paste at the hidden prompt; expect "All checks passed."
+  ```
+* The scheme must be exactly `postgresql+asyncpg://`. With `postgresql://` (as
+  Neon prints it) or `postgres://`, SQLAlchemy cannot load a driver. The API
+  used to start anyway and answer `/api/v1/health` and every sign-in with 500,
+  while `/api/v1/health/live` stayed green. It now refuses to start, with a
+  message that names the rule but not the URL.
 * `sslmode` and `channel_binding` are passed straight to `asyncpg.connect()`,
   which does not accept them. The API now refuses to start with them and says
   what to use instead, without printing the URL.
+* `?ssl=verify-full` must be the URL's query: right after the database name,
+  introduced by `?`, not `&`, and not percent-encoded. Otherwise asyncpg
+  receives no `ssl` setting and falls back to `prefer`. In that mode, after
+  *any* early failure of the TLS attempt (a wrong password, database or role),
+  it retries **without TLS**, and Neon answers `connection is insecure (try
+  using 'sslmode=require')`, which hides the real error. The API now refuses
+  to start when a database on another machine lacks `ssl=verify-full`, and it
+  logs one line at start-up, for example
+  `Database TLS: driver=postgresql+asyncpg ssl=verify-full PGSSLROOTCERT=readable PGSSLMODE=unset`
+  (never the host, user, password or URL).
 * Keep `?ssl=verify-full`: it encrypts **and** verifies Neon's certificate and
   host name. Never use `ssl=require` (encrypts without verifying anything),
   `ssl=prefer`/`allow`/`disable`, or any setting that turns verification off.
@@ -379,7 +421,8 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 `REGISTRATION_ENABLED=false`. The $0 alternatives (none chosen automatically):
 
 * Create the demo accounts with the existing seed script (`python -m app.seed`,
-  run from the laptop against Neon). It needs no email and adds no backdoor.
+  run from the laptop against Neon). Set `PGSSLROOTCERT` and `DATABASE_URL`
+  exactly as in section 5 first. It needs no email and adds no backdoor.
 * Another HTTPS email API with a free tier, checked for the same sender and
   link-tracking behaviour.
 * A free subdomain whose DNS you control, authenticated in Brevo. This improves
@@ -411,9 +454,9 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 3. Back up the local database, then run Alembic against Neon (section 5) and optionally copy data (section 6).
 4. Create the Render service from `render.yaml` (Blueprint) or by hand with the same settings. The region (Frankfurt) cannot be changed later, and auto-deploy is off (`autoDeployTrigger: "off"`), so each deploy is started by hand.
 5. After the first deploy:
-   * set `CORS_ORIGINS`/`APP_BASE_URL` to the assigned origin;
+   * set `CORS_ORIGINS`/`APP_BASE_URL` to the assigned origin, copied from the service page (it may carry a suffix such as `-zzjb`);
    * verify proxy IPs (section 3);
-   * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`). The health check does not log why the database is `unavailable`; the reason appears in Render's log at the first request that needs the database (a sign-in then fails with 500). `root certificate file ... does not exist` means `PGSSLROOTCERT` is missing, `CERTIFICATE_VERIFY_FAILED` that it names the wrong file or the URL's host is wrong (section 4). Fix the setting; never weaken `ssl=verify-full`.
+   * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`). The health check does not log why the database is `unavailable`; the reason appears in Render's log at the first request that needs the database (a sign-in then fails with 500). `root certificate file ... does not exist` means `PGSSLROOTCERT` is missing, `CERTIFICATE_VERIFY_FAILED` that it names the wrong file or the URL's host is wrong (section 4). `relation "employees" does not exist` means the schema was not created (section 5). `connection is insecure (try using 'sslmode=require')` means `ssl=verify-full` did not reach the driver (section 4); the start-up `Database TLS:` line shows what it received. The database check waits at most 2 s, so the first call after Neon has been idle can report `unavailable` while Neon resumes: repeat it once. Fix the setting; never weaken `ssl=verify-full`.
 6. Set up Brevo and run the delivery test (section 7), then decide on `REGISTRATION_ENABLED`.
 7. Rehearse the demo once from a phone and from another network.
 
