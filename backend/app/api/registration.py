@@ -36,7 +36,7 @@ from app.auth.registration import (
 )
 from app.config import AppSettings
 from app.db import DbSession
-from app.mail import AppMailer, Mailer
+from app.mail import AppMailer, MailApiError, Mailer
 from app.models import Employee
 
 logger = logging.getLogger(__name__)
@@ -131,6 +131,13 @@ async def _send(mailer: Mailer, to: str, subject: str, body: str) -> None:
     """
     try:
         await mailer.send(to, subject, body)
+    except MailApiError as exc:  # the HTTPS email API (Brevo) refused the message
+        logger.warning(
+            "Registration email could not be sent (%s %s: %s)",
+            type(exc).__name__,
+            exc.status,
+            smtp_reason(exc.reason),
+        )
     except smtplib.SMTPResponseException as exc:  # includes SMTPDataError
         logger.warning(
             "Registration email could not be sent (%s %s: %s)",

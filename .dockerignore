@@ -1,0 +1,33 @@
+# Keep the build context small and free of secrets and local state.
+# Secrets and local configuration, anywhere.
+**/.env
+**/.env.*
+!**/.env.example
+
+# Version control, tooling and assistant files
+.git
+.gitignore
+.agents
+.claude
+skills-lock.json
+.vscode
+.idea
+
+# Build outputs and dependencies: rebuilt inside the image
+**/node_modules
+frontend/dist
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/*.egg-info
+backend/.venv
+**/*.tsbuildinfo
+
+# Not needed in the image
+backend/tests
+docker
+docker-compose.yml
+**/*.md
+Thumbs.db
+.DS_Store

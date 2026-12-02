@@ -1,4 +1,10 @@
-"""Health check: confirms the API is up and whether it can reach PostgreSQL."""
+"""Health checks.
+
+- /health/live: liveness only. Answers as soon as the process can serve requests
+  and never touches the database, so a hosting platform's frequent health checks
+  (Render's) do not keep a scale-to-zero database (Neon's) awake.
+- /health: also checks whether PostgreSQL can be reached, for people and diagnostics.
+"""
 
 import asyncio
 from typing import Annotated, Literal
@@ -16,9 +22,19 @@ router = APIRouter(tags=["health"])
 DATABASE_CHECK_TIMEOUT_SECONDS = 2
 
 
+class Liveness(BaseModel):
+    status: Literal["ok"]
+
+
 class Health(BaseModel):
     status: Literal["ok"]
     database: Literal["ok", "unavailable"]
+
+
+@router.get("/health/live")
+async def liveness() -> Liveness:
+    """The process is up and serving. Deliberately does no database work."""
+    return Liveness(status="ok")
 
 
 @router.get("/health")

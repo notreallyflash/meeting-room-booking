@@ -13,10 +13,11 @@ It is the outermost middleware, so the headers also reach answers made by the
 other middleware: the Origin check's 403, the body limit's 413/400 and CORS
 preflight replies. A header a response already set is left as it is.
 
-HSTS is deliberately not set here: it belongs on the TLS-terminating reverse
-proxy (see README, "Production deployment checklist"). Unhandled exceptions are
-answered by Starlette's ServerErrorMiddleware, which sits outside all user
-middleware, so a bare 500 does not get these headers.
+HSTS is off by default: it belongs on the TLS-terminating reverse proxy (see
+README, "Production deployment checklist"). Where that proxy cannot be
+configured (Render), HSTS_SECONDS > 0 makes this middleware send it instead.
+Unhandled exceptions are answered by Starlette's ServerErrorMiddleware, which
+sits outside all user middleware, so a bare 500 does not get these headers.
 """
 
 from starlette.datastructures import MutableHeaders
@@ -30,8 +31,11 @@ SECURITY_HEADERS = {
 
 
 class SecurityHeadersMiddleware:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, hsts_seconds: int = 0) -> None:
         self.app = app
+        self.headers = dict(SECURITY_HEADERS)
+        if hsts_seconds > 0:
+            self.headers["Strict-Transport-Security"] = f"max-age={hsts_seconds}"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -41,7 +45,7 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                for name, value in SECURITY_HEADERS.items():
+                for name, value in self.headers.items():
                     if name not in headers:
                         headers.append(name, value)
             await send(message)

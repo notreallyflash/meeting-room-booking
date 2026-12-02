@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { ApiError, apiRequest } from './client'
+import { ApiError, apiRequest, retryWhileStarting, STARTUP_RETRY_DELAY_MS } from './client'
 import type {
   CompleteRegistrationRequest,
   Employee,
@@ -49,7 +49,9 @@ export function useSession() {
       }
     },
     staleTime: Infinity,
-    retry: false,
+    // A server waking from sleep is retried for a while; every other error is shown at once.
+    retry: retryWhileStarting,
+    retryDelay: STARTUP_RETRY_DELAY_MS,
   })
 }
 

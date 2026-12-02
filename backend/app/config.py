@@ -6,10 +6,11 @@ policy is hardcoded here: values come from configuration only.
 
 import re
 from datetime import time
+from email.utils import parseaddr
 from functools import lru_cache
 from ipaddress import IPv4Address, IPv4Network, IPv6Network, ip_address, ip_network
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -196,12 +197,36 @@ class Settings(BaseSettings):
     registration_max_per_ip: int = Field(default=10, gt=0)
     # Where links in emails point: the frontend's public origin. Must also be in CORS_ORIGINS.
     app_base_url: str | None = None
+    # Which service sends the emails. There is no fallback from one to the other.
+    #   smtp:  SMTP with STARTTLS (e.g. smtp.gmail.com:587 with an app password), for
+    #          local development; the default.
+    #   brevo: Brevo's HTTPS email API, for hosts that block outgoing SMTP (Render Free).
+    mail_provider: Literal["smtp", "brevo"] = "smtp"
     # Outgoing mail (SMTP with STARTTLS, e.g. smtp.gmail.com:587 with an app password).
     smtp_host: OptionalText = None
     smtp_port: int = Field(default=587, gt=0, le=65535)
     smtp_username: OptionalText = None
     smtp_password: SecretStr | None = None
     mail_from: OptionalText = None
+    # Optional Reply-To address for every email (both providers); unset: none is sent.
+    # Useful with Brevo, which replaces a free-mail sender (such as gmail.com) with an
+    # address of its own, so that replies still reach a mailbox someone reads.
+    mail_reply_to: OptionalText = None
+    # Brevo transactional email API key (MAIL_PROVIDER=brevo only). A secret.
+    brevo_api_key: SecretStr | None = Field(default=None, min_length=1)
+
+    # --- Hosting --------------------------------------------------------
+    # Folder holding the built frontend (frontend/dist). When set, the API also
+    # serves the web app from the same origin; unset (local development with
+    # Vite), it serves only /api/v1.
+    frontend_dist_dir: Path | None = None
+    # The interactive API documentation (/docs, /redoc, /openapi.json). On by
+    # default for development; turn off on a public deployment.
+    api_docs_enabled: bool = True
+    # Strict-Transport-Security max-age, in seconds, sent with every response.
+    # 0 (the default) sends no header: only set it where the site is served
+    # exclusively over HTTPS, because browsers then refuse plain http for that long.
+    hsts_seconds: int = Field(default=0, ge=0, le=63_072_000)
 
     # --- Required room settings -----------------------------------------
     room_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -220,6 +245,24 @@ class Settings(BaseSettings):
     working_days: Annotated[list[str] | None, NoDecode] = None
     max_booking_minutes: int | None = Field(default=None, gt=0)
     max_advance_days: int | None = Field(default=None, gt=0, le=MAX_ADVANCE_DAYS_LIMIT)
+
+    @field_validator("database_url", "test_database_url")
+    @classmethod
+    def _asyncpg_ssl_parameters(cls, value: str | None) -> str | None:
+        # Hosted providers (Neon) hand out libpq-style URLs ending in
+        # ?sslmode=require&channel_binding=require. SQLAlchemy passes query
+        # parameters straight to asyncpg.connect(), which knows neither name, so the
+        # first connection would fail. Refuse them here with the fix; never echo the
+        # URL, which holds the password.
+        if value is not None:
+            query = urlsplit(value).query.lower()
+            names = {part.split("=", 1)[0] for part in query.split("&") if part}
+            if names & {"sslmode", "channel_binding"}:
+                raise ValueError(
+                    "the database URL uses libpq parameters (sslmode / channel_binding) "
+                    "that asyncpg does not accept; use ?ssl=verify-full instead"
+                )
+        return value
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -397,16 +440,61 @@ class Settings(BaseSettings):
                 )
         return self
 
+    @field_validator("mail_from")
+    @classmethod
+    def _mail_from_has_an_address(cls, value: str | None) -> str | None:
+        # "Name <address>" or a bare address; the message never echoes the value.
+        if value is not None:
+            _name, address = parseaddr(value)
+            if address.count("@") != 1 or not all(address.split("@")):
+                raise ValueError("MAIL_FROM must be an email address, optionally as Name <address>")
+        return value
+
+    @field_validator("mail_reply_to")
+    @classmethod
+    def _reply_to_is_one_address(cls, value: str | None) -> str | None:
+        # A single bare address (no display name, no list). The value is never echoed.
+        if value is not None:
+            name, address = parseaddr(value)
+            local, _, domain = address.partition("@")
+            if (
+                name
+                or address != value
+                or not value.isascii()
+                or value.count("@") != 1
+                or not local
+                or "." not in domain
+                or not _is_valid_host(domain.lower())
+                or any(character in value for character in ' <>"(),;:[]\\')
+            ):
+                raise ValueError(
+                    "MAIL_REPLY_TO must be a single email address, like name@example.com"
+                )
+        return value
+
+    @field_validator("frontend_dist_dir")
+    @classmethod
+    def _dist_has_index(cls, value: Path | None) -> Path | None:
+        # Checked at start-up, so a broken image fails its deploy instead of serving 404s.
+        if value is not None:
+            value = value.resolve()
+            if not (value / "index.html").is_file():
+                raise ValueError("FRONTEND_DIST_DIR must be a folder containing index.html")
+        return value
+
     def missing_registration_settings(self) -> list[str]:
         """Names of settings registration needs that are not set (empty when ready)."""
-        required = {
+        required: dict[str, object] = {
             "REGISTRATION_TOKEN_SECRET": self.registration_token_secret,
             "APP_BASE_URL": self.app_base_url,
-            "SMTP_HOST": self.smtp_host,
-            "SMTP_USERNAME": self.smtp_username,
-            "SMTP_PASSWORD": self.smtp_password,
-            "MAIL_FROM": self.mail_from,
         }
+        if self.mail_provider == "brevo":
+            required["BREVO_API_KEY"] = self.brevo_api_key
+        else:
+            required["SMTP_HOST"] = self.smtp_host
+            required["SMTP_USERNAME"] = self.smtp_username
+            required["SMTP_PASSWORD"] = self.smtp_password
+        required["MAIL_FROM"] = self.mail_from
         return [name for name, value in required.items() if value is None]
 
     @property

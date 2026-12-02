@@ -32,9 +32,29 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
+# Seconds to wait for a new connection. A scale-to-zero database (Neon) resumes
+# within a few seconds; this bounds the wait if it cannot be reached at all.
+CONNECT_TIMEOUT_SECONDS = 10
+
+
+def create_engine_for(url: str) -> AsyncEngine:
+    """The application's engine settings, in one place (tests build theirs here too).
+
+    pool_pre_ping checks each pooled connection before handing it out. A hosted
+    database that suspends when idle (Neon, after 5 minutes) closes every open
+    connection; the ping notices, the dead connection is discarded and a fresh
+    one is opened, so the first request after a quiet period does not fail.
+    """
+    return create_async_engine(
+        url,
+        pool_pre_ping=True,
+        connect_args={"timeout": CONNECT_TIMEOUT_SECONDS},
+    )
+
+
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    return create_engine_for(get_settings().database_url)
 
 
 @lru_cache

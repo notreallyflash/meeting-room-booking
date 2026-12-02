@@ -1,0 +1,73 @@
+# Render Blueprint: one free Docker web service serving the React app and the API
+# from the same origin. See DEPLOYMENT.md before using it.
+#
+# No secret is stored here. Values marked `sync: false` are typed into Render's
+# dashboard when the Blueprint is first created (Render asks for them then, and
+# ignores them on later Blueprint updates). `generateValue: true` makes Render
+# create a random 256-bit base64 value once.
+services:
+  - type: web
+    name: meeting-room-booking
+    runtime: docker
+    plan: free
+    # Frankfurt: the documented Blueprint region closest to Kuwait. Create the Neon
+    # project in its Frankfurt region too. Render does not allow changing
+    # a service's region after it is created.
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Liveness only: never queries the database, so Render's frequent checks do
+    # not keep the Neon database awake. /api/v1/health still checks the database.
+    healthCheckPath: /api/v1/health/live
+    # Deploy only by hand. autoDeploy is the older (deprecated) form of this setting;
+    # autoDeployTrigger replaces it and takes precedence when both are present.
+    autoDeploy: false
+    autoDeployTrigger: "off"
+    envVars:
+      # --- Database (Neon, DIRECT endpoint; see DEPLOYMENT.md for the exact format) ---
+      - key: DATABASE_URL
+        sync: false
+      # --- Public origin: the https://<name>.onrender.com address Render assigns ---
+      - key: CORS_ORIGINS
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      # --- Security ---
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: API_DOCS_ENABLED
+        value: "false"
+      # One year. Only because onrender.com is served exclusively over HTTPS.
+      - key: HSTS_SECONDS
+        value: "31536000"
+      - key: LOGIN_THROTTLE_HASH_SECRET
+        generateValue: true
+      - key: REGISTRATION_TOKEN_SECRET
+        generateValue: true
+      # 512 MB instance: at most two Argon2 checks (about 64 MiB each) at once.
+      - key: LOGIN_HASH_CONCURRENCY
+        value: "2"
+      # Sign-ins allowed to wait for a hashing slot. One check measured 3.0-3.5 s at
+      # 0.1 CPU, so a short queue makes a burst fail fast (503, retry) rather than wait.
+      - key: LOGIN_HASH_QUEUE
+        value: "8"
+      # --- Registration and email (Brevo HTTPS API; SMTP ports are blocked) ---
+      # Leave false until Brevo delivery to the university inbox has been verified.
+      - key: REGISTRATION_ENABLED
+        value: "false"
+      - key: MAIL_PROVIDER
+        value: brevo
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # Optional: a single address replies should go to (Brevo replaces a Gmail sender).
+      - key: MAIL_REPLY_TO
+        sync: false
+      # --- Room settings ---
+      - key: ROOM_NAME
+        value: HQ Meeting Room
+      - key: OFFICE_TIMEZONE
+        value: Asia/Kuwait
+      - key: SLOT_MINUTES
+        value: "30"

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useSession } from '../api/auth'
 import { errorMessage } from '../api/client'
 import type { Employee } from '../api/types'
+import { SLOW_NOTICE, useSlowNotice } from '../lib/useSlowNotice'
 import { Alert } from './ui/Alert'
 import { Button } from './ui/Button'
 
@@ -12,10 +13,12 @@ import { Button } from './ui/Button'
  */
 /** Shown while it is not yet known who is signed in. */
 export function SessionLoading() {
+  const slow = useSlowNotice(true)
   return (
-    <p role="status" className="p-8 text-center text-sm text-muted">
-      Loading…
-    </p>
+    <div role="status" className="mx-auto max-w-md p-8 text-center text-sm text-muted">
+      <p>Loading…</p>
+      {slow && <p className="mt-2">{SLOW_NOTICE}</p>}
+    </div>
   )
 }
 

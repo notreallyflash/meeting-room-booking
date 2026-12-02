@@ -80,7 +80,13 @@ export function DayTimeline({ availability, now, onBookSlot, onOpenBooking }: Da
       // then the one scrolling area, with all 24 hours inside it and no page scroll.
       className="max-h-[min(44rem,62vh)] overflow-y-auto bg-surface sm:max-h-[min(44rem,74vh)] sm:overscroll-contain lg:max-h-none lg:min-h-0 lg:flex-1"
     >
-      <div className="relative grid pr-4 [--row:2.5rem] sm:[--row:2rem]" style={gridStyle}>
+      {/*
+        isolate: the z-10/20/30 layers below only order slots, the now-line and bookings
+        among themselves. Without its own stacking context the bookings' z-30 would
+        compete with the app header (sticky, z-30) and, coming later in the page, paint
+        over the fixed bottom navigation on narrower screens and take its taps.
+      */}
+      <div className="relative isolate grid pr-4 [--row:2.5rem] sm:[--row:2rem]" style={gridStyle}>
         {/* Hour labels and grid lines */}
         {rows.map((at, index) => {
           const onTheHour = formatTime(at).endsWith(':00')

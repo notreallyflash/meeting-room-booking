@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import auth, availability, bookings, health, registration
 from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
+from app.frontend import install_frontend
 from app.origin_check import OriginCheckMiddleware
 from app.security_headers import SecurityHeadersMiddleware
 
@@ -37,7 +38,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title=f"{settings.room_name} booking API", version="0.1.0", lifespan=lifespan)
+    docs = settings.api_docs_enabled
+    app = FastAPI(
+        title=f"{settings.room_name} booking API",
+        version="0.1.0",
+        lifespan=lifespan,
+        # Off on a public deployment: then /docs, /redoc and /openapi.json do not exist.
+        openapi_url="/openapi.json" if docs else None,
+    )
 
     # Added first so it sits inside CORS: its 413/400 answers still get CORS headers.
     app.add_middleware(RequestBodyLimitMiddleware, max_bytes=settings.max_request_body_bytes)
@@ -53,7 +61,7 @@ def create_app() -> FastAPI:
     app.add_middleware(OriginCheckMiddleware, allowed_origins=settings.cors_origins)
     # Added very last, so it wraps everything above: every response, including the
     # Origin check's 403 and the body limit's 413, gets the security headers.
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, hsts_seconds=settings.hsts_seconds)
 
     api = APIRouter(prefix="/api/v1")
     api.include_router(health.router)
@@ -62,6 +70,10 @@ def create_app() -> FastAPI:
     api.include_router(availability.router)
     api.include_router(bookings.router)
     app.include_router(api)
+
+    # Hosted deployment: the built web app from the same origin (see app/frontend.py).
+    if settings.frontend_dist_dir is not None:
+        install_frontend(app.router, settings.frontend_dist_dir)
     return app
 
 

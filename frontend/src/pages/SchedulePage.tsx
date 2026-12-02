@@ -18,6 +18,7 @@ import { Toast } from '../components/ui/Toast'
 import { bookableRanges, type Range } from '../lib/schedule'
 import { describeBooking, formatDay, formatTimeRange, isValidDay, today } from '../lib/time'
 import { useNow } from '../lib/useNow'
+import { SLOW_NOTICE, useSlowNotice } from '../lib/useSlowNotice'
 
 type Open = { kind: 'new'; start?: number } | { kind: 'details'; booking: BookingSummary } | null
 
@@ -120,6 +121,7 @@ export function SchedulePage() {
   const availability = useAvailability(day)
   const [open, setOpen] = useState<Open>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const slowLoad = useSlowNotice(availability.isPending)
 
   const data = availability.data
   const isToday = day === today()
@@ -198,9 +200,10 @@ export function SchedulePage() {
           <div className="min-w-0 space-y-6 lg:col-start-1 lg:row-start-1">
             {/* Loading, error and the day itself are mutually exclusive: one message at a time. */}
             {availability.isPending && (
-              <p role="status" className="rounded-xl border border-line bg-surface p-8 text-center text-muted">
-                Loading the schedule…
-              </p>
+              <div role="status" className="rounded-xl border border-line bg-surface p-8 text-center text-muted">
+                <p>Loading the schedule…</p>
+                {slowLoad && <p className="mt-2 text-sm">{SLOW_NOTICE}</p>}
+              </div>
             )}
 
             {availability.isError && (

@@ -33,6 +33,13 @@ function retryAfterFrom(response: Response): number | null {
 }
 
 const NETWORK_MESSAGE = 'Could not reach the server. Check your connection and try again.'
+/**
+ * A gateway answered instead of the API (502-504), or a success came back without
+ * the API's JSON. On a host that sleeps when idle this usually means the server is
+ * still starting, so the message says so rather than blaming the connection.
+ */
+export const STARTING_MESSAGE =
+  'The server is starting up or briefly unavailable. Please wait a moment and try again.'
 const SERVER_MESSAGE = 'Something went wrong on the server. Please try again.'
 
 function kindOf(status: number): ApiErrorKind {
@@ -94,8 +101,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (response.status === 204) return undefined as T
 
   let payload: unknown = null
+  let isJson = false
   try {
     payload = await response.json()
+    isJson = true
   } catch {
     // Non-JSON body, e.g. a proxy error page when the API is down.
   }
@@ -104,7 +113,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     if (response.status === 401 && !skipUnauthorizedHandler) onUnauthorized?.()
     // 502-504 from the dev proxy or a gateway mean the API itself was not reached.
     if (response.status >= 502 && response.status <= 504) {
-      throw new ApiError(response.status, 'network', NETWORK_MESSAGE)
+      throw new ApiError(response.status, 'network', STARTING_MESSAGE)
     }
     throw new ApiError(
       response.status,
@@ -113,7 +122,30 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       retryAfterFrom(response),
     )
   }
+  // Every API answer with content is JSON. Anything else (a hosting platform's
+  // holding page, say) is not data: treating it as data could, for example, make the
+  // session check read "nobody signed in" and send the employee to the login page.
+  if (!isJson) throw new ApiError(response.status, 'network', STARTING_MESSAGE)
   return payload as T
+}
+
+/** Automatic retries for a server that is still starting (never for other errors). */
+export const STARTUP_RETRIES = 4
+export const STARTUP_RETRY_DELAY_MS = 3_000
+
+/**
+ * React Query `retry` option: retry only answers that mean "the server is still
+ * starting" (a gateway error or a non-JSON success), a few times. A request that
+ * reached no server at all (offline) and every real API answer (401, 404, 409,
+ * 422, 500 ...) are not retried, so those keep their immediate messages.
+ */
+export function retryWhileStarting(failureCount: number, error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.kind === 'network' &&
+    error.status !== 0 &&
+    failureCount < STARTUP_RETRIES
+  )
 }
 
 export function errorMessage(error: unknown): string {
