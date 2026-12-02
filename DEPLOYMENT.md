@@ -4,12 +4,28 @@
 Browser ──HTTPS──> Render web service (Docker, one instance)
                      ├── React production build   (/, /login, /signup, /bookings, /register/complete, /assets/*)
                      ├── FastAPI                  (/api/v1/*)
-                     ├──TLS (verify-full)──> Neon PostgreSQL 16 (direct endpoint)
+                     ├──TLS (verify-full)──> Neon PostgreSQL 18.7 (direct endpoint, Frankfurt)
                      └──HTTPS──────────────> Brevo transactional email API
 ```
 
 One public origin (`https://<service>.onrender.com`), so the session cookie stays
 first-party: `HttpOnly; Secure; SameSite=Lax`, with no CORS needed by the browser.
+
+**PostgreSQL versions.** The application supports PostgreSQL 16 and newer:
+
+| Database | Version |
+|---|---|
+| Local development (`docker-compose.yml`, `postgres:16-alpine`) | PostgreSQL 16 |
+| Hosted (Neon, Frankfurt) | PostgreSQL 18.7 |
+
+PostgreSQL 18.7 was verified locally before anything was migrated, in a
+throwaway container: the whole Alembic chain (upgrade, downgrade to empty,
+upgrade again) and `alembic check`; every table, index, foreign key, check
+constraint, the booking exclusion constraint and the trigger; the full backend
+test suite (788 passed), including the 49 overlap and constraint tests; the
+Docker image's sign-in and booking flow; and `ssl=verify-full` connections
+(section 4). The schema needs no extension on either version. Use client tools
+(`pg_dump`, `psql`) of at least the server's major version: section 6.
 
 Nothing in this document has been run against Render, Neon or Brevo yet. Every
 step marked **VERIFY** must be checked on the real services before the
@@ -41,7 +57,8 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 
 | Name | Value / source |
 |---|---|
-| `DATABASE_URL` | Neon **direct** endpoint, converted (section 4). Secret. |
+| `DATABASE_URL` | Neon **direct** endpoint, converted (section 4), ending in `?ssl=verify-full`. Secret. |
+| `PGSSLROOTCERT` | `/etc/ssl/certs/ca-certificates.crt` (the image's CA bundle). **Required**: without it no database connection can be made (section 4). Not a secret; already in `render.yaml`. |
 | `CORS_ORIGINS` | `https://<service>.onrender.com`, exactly, with no trailing slash. |
 | `APP_BASE_URL` | The same origin. |
 | `SESSION_COOKIE_SECURE` | `true` |
@@ -151,10 +168,36 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
 * `sslmode` and `channel_binding` are passed straight to `asyncpg.connect()`,
   which does not accept them. The API now refuses to start with them and says
   what to use instead, without printing the URL.
-* `ssl=verify-full` encrypts **and** verifies Neon's certificate and host name
-  against the system CAs. `ssl=require` would encrypt without verifying.
-* Create the Neon project with **PostgreSQL 16**, the version developed and
-  tested against (`btree_gist` and the exclusion constraint are standard).
+* Keep `?ssl=verify-full`: it encrypts **and** verifies Neon's certificate and
+  host name. Never use `ssl=require` (encrypts without verifying anything),
+  `ssl=prefer`/`allow`/`disable`, or any setting that turns verification off.
+* **`PGSSLROOTCERT` is required with it.** Given `ssl=verify-full` in the URL,
+  asyncpg 0.32 does *not* use the system's trusted CAs: it reads them only from
+  the file named by `PGSSLROOTCERT`, or else from `~/.postgresql/root.crt`. The
+  image's `app` user has no home directory, so without the variable every
+  connection fails with `root certificate file "/home/app/.postgresql/root.crt"
+  does not exist`. Point it at a CA *bundle*, not at one certificate:
+  * **Render:** `PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt`, the Debian
+    CA bundle in the Docker image (readable by the `app` user; includes ISRG
+    Root X1/X2). It is set in `render.yaml`; set it by hand if the service is
+    created without the Blueprint.
+  * **Windows, for Alembic run from the laptop:** the `certifi` bundle in the
+    backend's virtual environment (`certifi` is pinned in
+    `backend/constraints.txt`):
+    `C:\Users\HP\meeting-room-booking\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
+    Section 5 sets it for you. Without it the error names
+    `C:\Users\<you>\.postgresql\root.crt`.
+
+  Both were checked locally against PostgreSQL 18.7 with TLS required: the
+  connection succeeds through a bundle containing the server's CA, and is refused
+  for a certificate from an unknown CA and for a host name not in the certificate.
+  That Neon's certificate chains to a root in these bundles is confirmed by the
+  first real connection (`/api/v1/health` reporting `database: ok`, or
+  `alembic current` in section 5).
+* The Neon project uses **PostgreSQL 18.7** (local development uses 16; both are
+  supported, see the versions note at the top). The exclusion constraint uses
+  core PostgreSQL only (GiST on `tstzrange`): no extension such as `btree_gist`
+  is needed.
 * Timestamps are `timestamptz` and stored in UTC; nothing depends on the server's
   time zone.
 
@@ -164,11 +207,20 @@ From the laptop, in PowerShell, in `backend/`. The URL is typed at a prompt, not
 saved in a file or in shell history:
 
 ```powershell
+# Trusted CAs for ?ssl=verify-full (section 4): the certifi bundle of this venv.
+$env:PGSSLROOTCERT = (.venv\Scripts\python -c "import certifi; print(certifi.where())")
+Test-Path $env:PGSSLROOTCERT         # expect: True
 $env:DATABASE_URL = Read-Host "Neon direct URL (postgresql+asyncpg://...?ssl=verify-full)"
+.venv\Scripts\alembic current        # first: proves TLS verification works (expect no revision yet)
 .venv\Scripts\alembic upgrade head
 .venv\Scripts\alembic current        # expect: 0004 (head)
-Remove-Item Env:DATABASE_URL
+Remove-Item Env:DATABASE_URL, Env:PGSSLROOTCERT
 ```
+
+The certifi path resolves to
+`C:\Users\HP\meeting-room-booking\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
+If the first `alembic current` fails with `CERTIFICATE_VERIFY_FAILED` or a
+`root.crt` error, stop: do not work around it by changing `ssl=verify-full`.
 
 This creates `employees`, `auth_sessions`, `bookings` (with the exclusion
 constraint), `login_throttles` and `alembic_version`, so the migration history is
@@ -191,7 +243,10 @@ docker cp meeting-room-booking-db-1:/tmp/local-full.dump $HOME\Documents\mrb-bac
 docker exec meeting-room-booking-db-1 pg_dump -U booking -d booking -Fc --data-only -t employees -t bookings -f /tmp/mrb-data.dump
 
 # 3. Restore into Neon (schema already created by Alembic). The libpq URL uses
-#    sslmode=verify-full with the system CA store (libpq 16+).
+#    sslmode=verify-full with the system CA store (libpq 16+). pg_restore 16 from
+#    the local container into the PostgreSQL 18.7 server works (a newer server is
+#    fine for restoring; checked with this exact data-only dump: rows, password
+#    hashes, descriptions and the overlap constraint all intact).
 $neon = Read-Host "Neon direct URL (postgresql://...?sslmode=verify-full&sslrootcert=system)"
 docker exec -e NEON_URL=$neon meeting-room-booking-db-1 sh -c 'pg_restore --data-only --no-owner --no-acl -t employees -d "$NEON_URL" /tmp/mrb-data.dump && pg_restore --data-only --no-owner --no-acl -t bookings -d "$NEON_URL" /tmp/mrb-data.dump'
 Remove-Variable neon
@@ -214,9 +269,21 @@ SELECT version_num FROM alembic_version;            -- the same head as locally
 Then sign in on the deployed site with an existing account, check one booking's
 times in Kuwait time, and try to double-book it (expect 409).
 
-**Backups afterwards:** run the same `pg_dump -Fc` against Neon's direct URL (with
-`sslmode=verify-full&sslrootcert=system`) before every migration and before the
-demo. Neon Free's own point-in-time restore covers only the last 6 hours.
+**Backups afterwards:** back up Neon before every migration and before the demo.
+Neon Free's own point-in-time restore covers only the last 6 hours. Use `pg_dump`
+**18** (a throwaway `postgres:18-alpine` container), never the local
+container's `pg_dump` 16: it refuses a newer server (`aborting because of server
+version mismatch ... server version: 18.7; pg_dump version: 16`, checked). If
+Neon is ever upgraded, use that major version's image.
+
+```powershell
+$neon = Read-Host "Neon direct URL (postgresql://...?sslmode=verify-full&sslrootcert=system)"
+docker run --rm -e NEON_URL=$neon -v "${HOME}\Documents:/backup" postgres:18-alpine sh -c 'pg_dump -Fc --no-owner --no-acl -d "$NEON_URL" -f /backup/mrb-neon-$(date +%Y%m%d-%H%M).dump'
+Remove-Variable neon
+```
+
+The dump holds password hashes and booking descriptions: keep it out of the
+repository, cloud drives and chat.
 
 ## 7. Brevo email: sender identity, link rewriting and delivery (**blocker: registration stays off until verified**)
 
@@ -340,13 +407,13 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 ## 9. Order of operations
 
 1. Review this branch, commit it, then push it (with your approval).
-2. Create the Neon project (PostgreSQL 16, in Neon's Frankfurt region, to match Render's `region: frankfurt`), copy the **direct** URL.
+2. Neon project: created with PostgreSQL 18.7 in Neon's Frankfurt region (matching Render's `region: frankfurt`) and verified compatible (versions note at the top). Copy its **direct** URL.
 3. Back up the local database, then run Alembic against Neon (section 5) and optionally copy data (section 6).
 4. Create the Render service from `render.yaml` (Blueprint) or by hand with the same settings. The region (Frankfurt) cannot be changed later, and auto-deploy is off (`autoDeployTrigger: "off"`), so each deploy is started by hand.
 5. After the first deploy:
    * set `CORS_ORIGINS`/`APP_BASE_URL` to the assigned origin;
    * verify proxy IPs (section 3);
-   * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`).
+   * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`). The health check does not log why the database is `unavailable`; the reason appears in Render's log at the first request that needs the database (a sign-in then fails with 500). `root certificate file ... does not exist` means `PGSSLROOTCERT` is missing, `CERTIFICATE_VERIFY_FAILED` that it names the wrong file or the URL's host is wrong (section 4). Fix the setting; never weaken `ssl=verify-full`.
 6. Set up Brevo and run the delivery test (section 7), then decide on `REGISTRATION_ENABLED`.
 7. Rehearse the demo once from a phone and from another network.
 

@@ -27,6 +27,12 @@ services:
       # --- Database (Neon, DIRECT endpoint; see DEPLOYMENT.md for the exact format) ---
       - key: DATABASE_URL
         sync: false
+      # Required with ?ssl=verify-full: asyncpg then reads trusted CAs only from this
+      # file (or ~/.postgresql/root.crt, which the image's app user does not have), so
+      # without it every database connection fails. This is the Docker image's system
+      # CA bundle; certificate and host name verification stay on. Not a secret.
+      - key: PGSSLROOTCERT
+        value: /etc/ssl/certs/ca-certificates.crt
       # --- Public origin: the https://<name>.onrender.com address Render assigns ---
       - key: CORS_ORIGINS
         sync: false
