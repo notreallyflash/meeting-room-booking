@@ -16,7 +16,7 @@ function withTwoBookings(api: FakeApi) {
 
 async function openNewBooking(user: UserEvent) {
   await user.click(await screen.findByRole('button', { name: /Book$/ }))
-  const dialog = await screen.findByRole('dialog', { name: 'New booking' })
+  const dialog = await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' })
   await waitFor(() => expect(within(dialog).getByLabelText('Start')).toBeEnabled())
   return within(dialog)
 }
@@ -41,7 +41,7 @@ test('a booking can be made in a few steps and appears on the schedule', async (
   await user.type(dialog.getByLabelText(/Description/), 'Mock-ups for the new portal')
   await user.click(dialog.getByRole('button', { name: 'Book room' }))
 
-  expect(await screen.findByRole('status')).toHaveTextContent('Booked: Design review, 11:00 – 12:30.')
+  expect(await screen.findByRole('status')).toHaveTextContent('Booked: Design review, Sun 6 Dec 2026, 11:00 – 12:30.')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   const block = await screen.findByRole('button', { name: /Design review/ })
   expect(block).toHaveTextContent('11:00 – 12:30')
@@ -101,7 +101,7 @@ test('clicking a free slot opens the dialog on that time', async () => {
 
   await user.click(await screen.findByRole('button', { name: 'Book from 15:30' }))
 
-  const dialog = within(await screen.findByRole('dialog', { name: 'New booking' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('15:30'))
   expect(dialog.getByLabelText('End')).toHaveDisplayValue('16:30 (1 h)')
 })
@@ -113,7 +113,7 @@ test('clicking an available range opens the dialog at its start', async () => {
 
   await user.click(await screen.findByRole('button', { name: '14:00 – 18:00' }))
 
-  const dialog = within(await screen.findByRole('dialog', { name: 'New booking' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('14:00'))
 })
 
@@ -187,7 +187,7 @@ test('a past date cannot be booked from the dialog', async () => {
   await user.clear(dialog.getByLabelText('Date'))
   await user.type(dialog.getByLabelText('Date'), '2026-12-01')
 
-  expect(await dialog.findByText(/This date is in the past/)).toBeInTheDocument()
+  expect(await dialog.findByText(/This date has passed/)).toBeInTheDocument()
   expect(dialog.queryByLabelText('Start')).not.toBeInTheDocument()
   expect(dialog.getByRole('button', { name: 'Book room' })).toBeDisabled()
   expect(api.callsTo('POST', '/bookings')).toHaveLength(0)
@@ -199,7 +199,7 @@ test('a fully booked date offers no times', async () => {
   const { user } = renderApp('/')
 
   await user.click(await screen.findByRole('button', { name: /Book$/ }))
-  const dialog = within(await screen.findByRole('dialog', { name: 'New booking' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
 
   expect(await dialog.findByText('No time is available on this date.')).toBeInTheDocument()
   expect(dialog.getByRole('button', { name: 'Book room' })).toBeDisabled()
@@ -254,7 +254,7 @@ test('a conflict shows a friendly message, keeps the form and refreshes the time
   // Choosing another time then succeeds.
   await user.selectOptions(dialog.getByLabelText('Start'), '12:00')
   await user.click(dialog.getByRole('button', { name: 'Book room' }))
-  expect(await screen.findByRole('status')).toHaveTextContent('Booked: Design review, 12:00 – 13:00.')
+  expect(await screen.findByRole('status')).toHaveTextContent('Booked: Design review, Sun 6 Dec 2026, 12:00 – 13:00.')
 })
 
 test('a rule the server rejects is shown in the server’s own words', async () => {
@@ -267,7 +267,7 @@ test('a rule the server rejects is shown in the server’s own words', async () 
   await user.click(dialog.getByRole('button', { name: 'Book room' }))
 
   expect(await dialog.findByRole('alert')).toHaveTextContent('A booking can be at most 120 minutes long.')
-  expect(screen.getByRole('dialog', { name: 'New booking' })).toBeInTheDocument()
+  expect(screen.getByRole('dialog', { name: 'Book HQ Meeting Room' })).toBeInTheDocument()
 })
 
 test('a network failure keeps the dialog open so the booking can be retried', async () => {
@@ -305,13 +305,13 @@ test('submitting twice while the booking is being saved creates one booking', as
   expect(api.state.bookings).toHaveLength(1)
 })
 
-test('cancelling the dialog books nothing', async () => {
+test('closing the new-booking dialog books nothing', async () => {
   const api = createFakeApi()
   const { user } = renderApp('/')
   const dialog = await openNewBooking(user)
   await user.type(dialog.getByLabelText('Title'), 'Never mind')
 
-  await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+  await user.click(dialog.getByRole('button', { name: 'Close' }))
 
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(api.callsTo('POST', '/bookings')).toHaveLength(0)
@@ -379,7 +379,7 @@ test('confirming the cancellation frees the time on the schedule', async () => {
   await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
   await user.click(dialog.getByRole('button', { name: 'Yes, cancel booking' }))
 
-  expect(await screen.findByRole('status')).toHaveTextContent('Cancelled: Team sync.')
+  expect(await screen.findByRole('status')).toHaveTextContent('Cancelled: Team sync, Sun 6 Dec 2026, 13:00 – 14:00.')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   await waitFor(() => expect(screen.queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument())
   expect(await screen.findByRole('button', { name: 'Book from 13:00' })).toBeInTheDocument()
@@ -411,4 +411,21 @@ test('a booking that has already ended cannot be cancelled', async () => {
   const dialog = within(await screen.findByRole('dialog', { name: 'Morning stand-up' }))
   expect(await dialog.findByText('Ended')).toBeInTheDocument()
   expect(dialog.queryByRole('button', { name: 'Cancel booking' })).not.toBeInTheDocument()
+})
+
+test('the new-booking dialog opens with the cursor in the title field', async () => {
+  createFakeApi()
+  const { user } = renderApp('/')
+  const dialog = await openNewBooking(user)
+
+  expect(dialog.getByLabelText('Title')).toHaveFocus()
+})
+
+test('the title field says that everyone can see it; the description says only you can', async () => {
+  createFakeApi()
+  const { user } = renderApp('/')
+  const dialog = await openNewBooking(user)
+
+  expect(dialog.getByLabelText('Title')).toHaveAccessibleDescription('Everyone can see the title on the schedule.')
+  expect(dialog.getByLabelText(/Description/)).toHaveAccessibleDescription('Only you can see the description.')
 })

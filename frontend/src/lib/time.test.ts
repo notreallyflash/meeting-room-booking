@@ -2,10 +2,13 @@ import { describe, expect, test, vi } from 'vitest'
 import { bookableRanges, defaultEnd, endOptions, startOptions } from './schedule'
 import {
   addDays,
+  describeBooking,
   formatDay,
   formatDayShort,
   formatDuration,
+  formatEndTime,
   formatTime,
+  formatTimeRange,
   isValidDay,
   officeDay,
   toApiInstant,
@@ -128,5 +131,25 @@ describe('bookable time', () => {
     expect(defaultEnd(endOptions(ranges, at('11:00'), 30), at('11:00'))).toBe(at('11:00') + HOUR)
     expect(defaultEnd(endOptions(ranges, at('09:30'), 30), at('09:30'))).toBe(at('10:00'))
     expect(defaultEnd([], at('10:00'))).toBeNull()
+  })
+})
+
+describe('end times at the close of the day', () => {
+  test('an end exactly at 00:00 reads "midnight"; a start at 00:00 does not', () => {
+    // 21:00 UTC is 00:00 in Kuwait.
+    expect(formatEndTime('2026-12-06T21:00:00Z')).toBe('midnight')
+    expect(formatEndTime('2026-12-06T14:00:00Z')).toBe('17:00')
+    expect(formatTimeRange('2026-12-06T14:00:00Z', '2026-12-06T21:00:00Z')).toBe('17:00 – midnight')
+    expect(formatTimeRange('2026-12-05T21:00:00Z', '2026-12-06T06:00:00Z')).toBe('00:00 – 09:00')
+  })
+
+  test('notifications name the booking, its date and its time', () => {
+    expect(
+      describeBooking('Booked', {
+        title: 'Team sync',
+        start_at: '2026-12-06T13:00:00+03:00',
+        end_at: '2026-12-06T14:00:00+03:00',
+      }),
+    ).toBe('Booked: Team sync, Sun 6 Dec 2026, 13:00 – 14:00.')
   })
 })

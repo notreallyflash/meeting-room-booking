@@ -7,6 +7,7 @@ import { bookableRanges, defaultEnd, endOptions, startOptions } from '../../lib/
 import {
   formatDay,
   formatDuration,
+  formatEndTime,
   formatTime,
   isValidDay,
   minutesBetween,
@@ -24,6 +25,8 @@ const TITLE_MAX = 200 // matches the backend limits
 const DESCRIPTION_MAX = 2000
 
 interface NewBookingDialogProps {
+  /** The room's name from the schedule, for the title; read from the day's data otherwise. */
+  roomName?: string
   initialDay: string
   /** Preselected start, as epoch milliseconds (from clicking a free slot). */
   initialStart?: number
@@ -45,6 +48,7 @@ interface FormErrors {
  * overlapping, backwards, past or off-grid selection cannot be made.
  */
 export function NewBookingDialog({
+  roomName,
   initialDay,
   initialStart,
   onClose,
@@ -74,8 +78,8 @@ export function NewBookingDialog({
 
   let unavailable: string | null = null
   if (!dayIsValid) unavailable = 'Choose a valid date.'
-  else if (day < today()) unavailable = 'This date is in the past. Choose today or a later date.'
-  else if (data && !data.is_working_day) unavailable = 'The room cannot be booked on this day.'
+  else if (day < today()) unavailable = 'This date has passed. Choose today or a later date.'
+  else if (data && !data.is_working_day) unavailable = "The room can't be booked on this day."
   else if (data && starts.length === 0) unavailable = 'No time is available on this date.'
 
   function submit(event: FormEvent) {
@@ -116,19 +120,20 @@ export function NewBookingDialog({
 
   const endLabel = (at: number) => {
     const nextDay = start !== null && officeDay(at) !== officeDay(start) ? ', next day' : ''
-    return `${formatTime(at)} (${formatDuration(minutesBetween(start ?? at, at))}${nextDay})`
+    return `${formatEndTime(at)} (${formatDuration(minutesBetween(start ?? at, at))}${nextDay})`
   }
 
   return (
-    <Dialog title="New booking" onClose={onClose}>
+    <Dialog title={`Book ${roomName ?? data?.room_name ?? 'the room'}`} onClose={onClose} size="lg">
       <form onSubmit={submit} noValidate className="space-y-4">
         {failure && <Alert tone="error">{failure}</Alert>}
         <TextField
           label="Title"
           name="title"
-          autoFocus
+          data-autofocus
           maxLength={TITLE_MAX}
           placeholder="e.g. Weekly team meeting"
+          hint="Everyone can see the title on the schedule."
           value={title}
           onChange={(event) => setTitle(event.target.value)}
           error={errors.title}
@@ -158,9 +163,10 @@ export function NewBookingDialog({
             {errorMessage(availability.error)}
           </Alert>
         ) : unavailable ? (
-          <Alert>{unavailable}</Alert>
+          <Alert tone="warning">{unavailable}</Alert>
         ) : (
-          <div className="grid grid-cols-2 gap-3">
+          // Side by side from 640px; stacked on phones, where long end labels need the width.
+          <div className="grid gap-4 sm:grid-cols-2 sm:gap-3">
             <SelectField
               label="Start"
               name="start"
@@ -208,9 +214,17 @@ export function NewBookingDialog({
           hint="Only you can see the description."
         />
 
-        <div className="flex justify-end gap-2 pt-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={create.isPending || !!unavailable}>
+        {/* Phones: full-width buttons, primary on top. Wider: right-aligned, primary last. */}
+        <div className="flex flex-col-reverse gap-2 border-t border-line pt-4 sm:flex-row sm:justify-end">
+          <Button onClick={onClose} className="w-full sm:w-auto">
+            Close
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={create.isPending || !!unavailable}
+            className="w-full sm:w-auto"
+          >
             {create.isPending ? 'Booking…' : 'Book room'}
           </Button>
         </div>

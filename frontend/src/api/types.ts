@@ -13,6 +13,28 @@ export interface LoginRequest {
   password: string
 }
 
+/** backend/app/api/registration.py: RegistrationStatus */
+export interface RegistrationStatus {
+  enabled: boolean
+}
+
+/** backend/app/api/registration.py: RegisterRequest. No password: that is chosen after verification. */
+export interface RegisterRequest {
+  full_name: string
+  email: string
+}
+
+/** backend/app/api/registration.py: CompleteRequest */
+export interface CompleteRegistrationRequest {
+  token: string
+  password: string
+}
+
+/** A plain confirmation, e.g. from the registration endpoints. */
+export interface Message {
+  detail: string
+}
+
 export type BookingStatus = 'confirmed' | 'cancelled'
 
 /** backend/app/api/bookings.py: BookingOut. Only ever returned to the booking's owner. */

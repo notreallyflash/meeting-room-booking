@@ -16,6 +16,14 @@ function location() {
 
 // --- Login ----------------------------------------------------------------------
 
+test('the sign-in page says who can help with a forgotten password, without offering a reset', async () => {
+  createFakeApi({ loggedIn: false })
+  renderApp('/login')
+
+  expect(await screen.findByText('Forgot your password? Ask your administrator to reset it.')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: /forgot|reset/i })).not.toBeInTheDocument()
+})
+
 test('successful login opens the room schedule', async () => {
   const api = createFakeApi({ loggedIn: false })
   const { user } = renderApp('/login')

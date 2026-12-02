@@ -40,6 +40,12 @@ MAX_SESSION_HOURS = 168
 # Login throttling must stay temporary: a window over a day is close to a
 # lockout, and very large values overflow timedelta.
 MAX_LOGIN_RATE_WINDOW_SECONDS = 86_400
+# A verification link is a credential in an inbox; it should not live for days.
+MAX_REGISTRATION_LINK_MINUTES = 24 * 60
+
+
+# An optional setting that, when given, is trimmed and must not be empty.
+OptionalText = Annotated[str | None, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 def _minutes(value: time) -> int:
@@ -173,6 +179,30 @@ class Settings(BaseSettings):
     # shares the database. There is deliberately no default.
     login_throttle_hash_secret: SecretStr | None = Field(default=None, min_length=32)
 
+    # --- Self-service registration with email verification (see README) ----
+    # Off unless explicitly turned on. When on, every setting that
+    # missing_registration_settings() checks must be set too, or the API will not start.
+    registration_enabled: bool = False
+    # Optional: only these email domains may register (exact match, comma-separated).
+    # Unset: any valid address. No domain is assumed.
+    registration_email_domains: Annotated[list[str] | None, NoDecode] = None
+    # Key for the HMAC that signs verification links. Separate from the throttle key.
+    registration_token_secret: SecretStr | None = Field(default=None, min_length=32)
+    # How long a verification link stays valid.
+    registration_link_minutes: int = Field(default=30, gt=0, le=MAX_REGISTRATION_LINK_MINUTES)
+    # Registration requests per email address and per source IP, in each
+    # LOGIN_RATE_WINDOW_SECONDS window. Every request may send an email.
+    registration_max_per_email: int = Field(default=3, gt=0)
+    registration_max_per_ip: int = Field(default=10, gt=0)
+    # Where links in emails point: the frontend's public origin. Must also be in CORS_ORIGINS.
+    app_base_url: str | None = None
+    # Outgoing mail (SMTP with STARTTLS, e.g. smtp.gmail.com:587 with an app password).
+    smtp_host: OptionalText = None
+    smtp_port: int = Field(default=587, gt=0, le=65535)
+    smtp_username: OptionalText = None
+    smtp_password: SecretStr | None = None
+    mail_from: OptionalText = None
+
     # --- Required room settings -----------------------------------------
     room_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     office_timezone: str
@@ -216,6 +246,39 @@ class Settings(BaseSettings):
                 )
             canonical.append(normalized)
         return canonical
+
+    @field_validator("registration_email_domains", mode="before")
+    @classmethod
+    def _parse_domains(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = [item.strip() for item in value.split(",") if item.strip()]
+        if isinstance(value, list):
+            domains = []
+            for position, item in enumerate(value, start=1):
+                domain = str(item).strip().lower().removeprefix("@")
+                if "." not in domain or not _is_valid_host(domain):
+                    raise ValueError(
+                        f"REGISTRATION_EMAIL_DOMAINS: entry {position} is not a domain name"
+                    )
+                domains.append(domain)
+            if not domains:
+                raise ValueError(
+                    "REGISTRATION_EMAIL_DOMAINS lists no domain; leave it unset to allow any"
+                )
+            return domains
+        return value
+
+    @field_validator("app_base_url")
+    @classmethod
+    def _base_url_is_an_origin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _canonical_origin(value.strip())
+        if normalized is None:
+            raise ValueError(
+                "APP_BASE_URL must be exactly scheme://host[:port] (http or https, no path)"
+            )
+        return normalized
 
     @field_validator("trusted_proxies", mode="before")
     @classmethod
@@ -314,6 +377,37 @@ class Settings(BaseSettings):
                 "localhost, 127.x.x.x or [::1]. Use SESSION_COOKIE_SECURE=true for anything else."
             )
         return self
+
+    @model_validator(mode="after")
+    def _registration_links_are_safe(self) -> Self:
+        # Only checked when registration is on, so a half-filled template does not
+        # break migrations or the seed script while it is off.
+        if self.registration_enabled and self.app_base_url is not None:
+            if self.app_base_url not in self.cors_origins:
+                raise ValueError(
+                    "APP_BASE_URL must also be listed in CORS_ORIGINS: the page that "
+                    "finishes registration sends its request from that origin"
+                )
+            if self.app_base_url.startswith("http://") and not _is_local_http_origin(
+                self.app_base_url
+            ):
+                raise ValueError(
+                    "APP_BASE_URL may use http:// only on localhost or a loopback "
+                    "address; verification links must otherwise use https://"
+                )
+        return self
+
+    def missing_registration_settings(self) -> list[str]:
+        """Names of settings registration needs that are not set (empty when ready)."""
+        required = {
+            "REGISTRATION_TOKEN_SECRET": self.registration_token_secret,
+            "APP_BASE_URL": self.app_base_url,
+            "SMTP_HOST": self.smtp_host,
+            "SMTP_USERNAME": self.smtp_username,
+            "SMTP_PASSWORD": self.smtp_password,
+            "MAIL_FROM": self.mail_from,
+        }
+        return [name for name, value in required.items() if value is None]
 
     @property
     def tz(self) -> ZoneInfo:

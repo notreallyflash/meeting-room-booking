@@ -1,16 +1,18 @@
 import {
   useId,
+  useState,
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react'
 
+// 16px text on small screens: mobile Safari zooms into any field smaller than that.
 const CONTROL =
-  'block w-full rounded-md border bg-surface px-3 text-sm text-ink placeholder:text-muted disabled:bg-canvas disabled:text-muted'
+  'block w-full rounded-md border bg-surface px-3 text-base text-ink placeholder:text-muted hover:border-booked-edge disabled:bg-canvas disabled:text-muted sm:text-sm'
 
 function borderFor(error?: string) {
-  return error ? 'border-danger' : 'border-line'
+  return error ? 'border-danger' : 'border-line-strong'
 }
 
 interface Common {
@@ -120,6 +122,47 @@ export function SelectField({
       >
         {children}
       </select>
+    </Frame>
+  )
+}
+
+/**
+ * A password input with a Show/Hide toggle. The toggle is a real button after
+ * the input (so Tab reaches it), says what it does to screen readers, and never
+ * submits the form.
+ */
+export function PasswordField({
+  label,
+  error,
+  hint,
+  note,
+  className = '',
+  ...rest
+}: Common & Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  const id = useId()
+  const [visible, setVisible] = useState(false)
+  const name = label.toLowerCase()
+  return (
+    <Frame id={id} label={label} note={note} error={error} hint={hint}>
+      <div className="relative">
+        <input
+          id={id}
+          type={visible ? 'text' : 'password'}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy(id, error, hint)}
+          className={`${CONTROL} h-10 pr-16 ${borderFor(error)} ${className}`}
+          {...rest}
+        />
+        <button
+          type="button"
+          onClick={() => setVisible((shown) => !shown)}
+          aria-controls={id}
+          aria-label={visible ? `Hide ${name}` : `Show ${name}`}
+          className="absolute inset-y-0.5 right-0.5 rounded px-3 text-sm font-medium text-accent hover:bg-accent-soft"
+        >
+          {visible ? 'Hide' : 'Show'}
+        </button>
+      </div>
     </Frame>
   )
 }

@@ -60,8 +60,28 @@ export function formatTime(instant: string | number | Date): string {
   return timeFormat.format(toDate(instant))
 }
 
+/**
+ * An end time for display. An end exactly at 00:00 is the close of the day, so it
+ * reads "midnight": "17:00 – 00:00" looks like it runs backwards. Display only;
+ * the instant itself is unchanged.
+ */
+export function formatEndTime(instant: string | number | Date): string {
+  const time = formatTime(instant)
+  return time === '00:00' ? 'midnight' : time
+}
+
+/** '13:30 – 15:00', or '17:00 – midnight'. A start at 00:00 stays '00:00'. */
 export function formatTimeRange(start: string | number, end: string | number): string {
-  return `${formatTime(start)} – ${formatTime(end)}`
+  return `${formatTime(start)} – ${formatEndTime(end)}`
+}
+
+/** 'Booked: Team sync, Sun 6 Dec 2026, 13:00 – 14:00.' for notifications. */
+export function describeBooking(
+  prefix: string,
+  booking: { title: string; start_at: string; end_at: string },
+): string {
+  const day = formatDayShort(officeDay(booking.start_at))
+  return `${prefix}: ${booking.title}, ${day}, ${formatTimeRange(booking.start_at, booking.end_at)}.`
 }
 
 /** 'Sunday 6 December 2026' */

@@ -33,7 +33,7 @@ test('shows the room, the date and the day at a glance', async () => {
 
   expect(await screen.findByText('HQ Meeting Room')).toBeInTheDocument()
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sunday 6 December 2026')
-  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Today')
+  expect(screen.getByRole('button', { name: 'Today' })).toBeDisabled() // today is marked by the Today button
   expect(screen.getByRole('button', { name: /Book$/ })).toBeEnabled()
   expect(api.callsTo('GET', '/availability')).toHaveLength(1)
 })
@@ -125,7 +125,7 @@ test('with no office hours configured the whole day is shown', async () => {
 
   const free = await screen.findByRole('list', { name: 'Available times' })
 
-  expect(within(free).getByRole('button')).toHaveTextContent('00:00 – 00:00')
+  expect(within(free).getByRole('button')).toHaveTextContent('00:00 – midnight') // the end of the day reads as midnight
   expect(screen.getAllByRole('button', { name: /^Book from/ })).toHaveLength(48)
 })
 
@@ -153,7 +153,7 @@ test('a non-working day explains that the room cannot be booked', async () => {
   api.state.nonWorkingDays = ['2026-12-11']
   renderApp('/?date=2026-12-11')
 
-  expect(await screen.findByText('The room cannot be booked on this day.')).toBeInTheDocument()
+  expect(await screen.findByText("The room can't be booked on this day.")).toBeInTheDocument() // said once
   expect(screen.queryByRole('button', { name: /^Book from/ })).not.toBeInTheDocument()
   expect(screen.queryByRole('list', { name: 'Available times' })).not.toBeInTheDocument()
 })
@@ -201,7 +201,7 @@ test('a past date can be viewed but not booked', async () => {
   api.addBooking({ title: 'Last week’s review', start_at: at('2026-12-01', '10:00'), end_at: at('2026-12-01', '11:00'), mine: false })
   renderApp('/?date=2026-12-01')
 
-  expect(await screen.findByText(/This date is in the past/)).toBeInTheDocument()
+  expect(await screen.findByText(/This date has passed/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: /Last week’s review/ })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: /Book$/ })).toBeDisabled()
   expect(screen.queryByRole('button', { name: /^Book from/ })).not.toBeInTheDocument()
@@ -271,4 +271,79 @@ test('an invalid date in the address falls back to today', async () => {
   expect(await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })).toBeInTheDocument()
   await scheduleLoaded()
   expect(api.callsTo('GET', '/availability')).toHaveLength(1)
+})
+
+// --- Timeline affordances -------------------------------------------------------------
+
+test('free slots show their time without hovering, so they read as bookable on touch screens', async () => {
+  const api = createFakeApi()
+  withTwoBookings(api)
+  renderApp('/')
+  await scheduleLoaded()
+
+  expect(screen.getByRole('button', { name: 'Book from 09:30' })).toHaveTextContent('09:30')
+  const timeline = screen.getByRole('region', { name: 'Timeline' })
+  expect(within(timeline).getByRole('group', { name: 'Time slots' })).toBeInTheDocument()
+})
+
+// --- Your next booking ----------------------------------------------------------------
+
+async function nextBookingPanel() {
+  return within(await screen.findByRole('region', { name: 'Your next booking' }))
+}
+
+test('the next booking panel shows the signed-in employee’s soonest upcoming booking', async () => {
+  const api = createFakeApi()
+  withTwoBookings(api) // Omar's 10:00 booking is sooner, but not Layla's
+  api.addBooking({ title: 'Later planning', start_at: at('2026-12-08', '10:00'), end_at: at('2026-12-08', '11:00') })
+  const { user } = renderApp('/')
+
+  const panel = await nextBookingPanel()
+  expect(await panel.findByText('Team sync')).toBeInTheDocument()
+  expect(panel.getByText('Today')).toBeInTheDocument()
+  expect(panel.getByText(/13:00 – 14:00/)).toBeInTheDocument()
+  expect(panel.queryByText('Budget review')).not.toBeInTheDocument()
+  expect(panel.queryByText('Later planning')).not.toBeInTheDocument()
+  expect(panel.queryByRole('button', { name: 'Show on schedule' })).not.toBeInTheDocument() // already shown
+
+  await user.click(panel.getByRole('button', { name: 'View details' }))
+
+  const dialog = within(await screen.findByRole('dialog', { name: 'Team sync' }))
+  expect(dialog.getByText('(you)')).toBeInTheDocument()
+})
+
+test('with no upcoming bookings the panel says so', async () => {
+  createFakeApi()
+  renderApp('/')
+
+  expect(await (await nextBookingPanel()).findByText('No upcoming bookings.')).toBeInTheDocument()
+})
+
+test('a next booking on another day can be opened on the schedule', async () => {
+  const api = createFakeApi()
+  api.addBooking({ title: 'Kick-off', start_at: at('2026-12-07', '10:00'), end_at: at('2026-12-07', '11:00') })
+  const { user } = renderApp('/')
+
+  const panel = await nextBookingPanel()
+  expect(await panel.findByText('Tomorrow')).toBeInTheDocument()
+
+  await user.click(panel.getByRole('button', { name: 'Show on schedule' }))
+
+  expect(await screen.findByRole('heading', { name: 'Monday 7 December 2026' })).toBeInTheDocument()
+  expect(location()).toBe('/?date=2026-12-07')
+})
+
+test('a failed load of your bookings does not affect the schedule and can be retried', async () => {
+  const api = createFakeApi()
+  withTwoBookings(api)
+  api.fail('GET', '/bookings/mine', { status: 500 })
+  const { user } = renderApp('/')
+
+  const panel = await nextBookingPanel()
+  expect(await panel.findByText('Your bookings could not be loaded.')).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: /Budget review/ })).toBeInTheDocument() // schedule still works
+
+  await user.click(panel.getByRole('button', { name: 'Retry' }))
+
+  expect(await panel.findByText('Team sync')).toBeInTheDocument()
 })

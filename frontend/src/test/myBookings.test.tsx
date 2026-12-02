@@ -62,14 +62,14 @@ test('the past tab shows finished and cancelled bookings with their status', asy
   const { user } = renderApp('/bookings')
   await screen.findByRole('button', { name: /Team sync/ })
 
-  await user.click(screen.getByRole('button', { name: 'Past' }))
+  await user.click(screen.getByRole('button', { name: 'Past & cancelled' }))
 
   const cancelled = await screen.findByRole('button', { name: /Dropped idea/ })
   expect(cancelled).toHaveTextContent('Cancelled')
   expect(screen.getByRole('button', { name: /Kick-off/ })).toHaveTextContent('Ended')
   expect(screen.queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument()
   expect(screen.getByTestId('location')).toHaveTextContent('/bookings?scope=past')
-  expect(screen.getByRole('button', { name: 'Past' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Past & cancelled' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('the past tab can be opened directly from its address', async () => {
@@ -87,7 +87,7 @@ test('an empty list explains itself and points to the schedule', async () => {
   expect(await screen.findByText('You have no upcoming bookings.')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'room schedule' })).toHaveAttribute('href', '/')
 
-  await user.click(screen.getByRole('button', { name: 'Past' }))
+  await user.click(screen.getByRole('button', { name: 'Past & cancelled' }))
   expect(await screen.findByText('You have no past bookings.')).toBeInTheDocument()
 })
 
@@ -129,13 +129,30 @@ test('an upcoming booking can be cancelled and moves to the past list', async ()
   await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
   await user.click(dialog.getByRole('button', { name: 'Yes, cancel booking' }))
 
-  expect(await screen.findByRole('status')).toHaveTextContent('Cancelled: Team sync.')
+  expect(await screen.findByRole('status')).toHaveTextContent('Cancelled: Team sync, Sun 6 Dec 2026, 13:00 – 14:00.')
   await waitFor(() => expect(screen.queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument())
   expect(screen.getByRole('button', { name: /Design review/ })).toBeInTheDocument()
   expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(1)
 
-  await user.click(screen.getByRole('button', { name: 'Past' }))
+  await user.click(screen.getByRole('button', { name: 'Past & cancelled' }))
   expect(await screen.findByRole('button', { name: /Team sync/ })).toHaveTextContent('Cancelled')
+})
+
+test('cancelling the last upcoming booking leaves the empty state with a way to book', async () => {
+  const api = createFakeApi()
+  api.addBooking({ title: 'Team sync', start_at: at(TODAY, '13:00'), end_at: at(TODAY, '14:00') })
+  const { user } = renderApp('/bookings')
+  await user.click(await screen.findByRole('button', { name: /Team sync/ }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Team sync' }))
+
+  await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+  await user.click(dialog.getByRole('button', { name: 'Yes, cancel booking' }))
+
+  expect(await screen.findByText('You have no upcoming bookings.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Upcoming' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('link', { name: 'room schedule' })).toHaveAttribute('href', '/')
+  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(1)
 })
 
 test('past and cancelled bookings offer no cancel action', async () => {
@@ -159,13 +176,13 @@ test('a booking made on the schedule shows up under My Bookings', async () => {
   createFakeApi()
   const { user } = renderApp('/')
   await user.click(await screen.findByRole('button', { name: 'Book from 11:00' }))
-  const dialog = within(await screen.findByRole('dialog', { name: 'New booking' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('11:00'))
   await user.type(dialog.getByLabelText('Title'), 'Planning')
   await user.click(dialog.getByRole('button', { name: 'Book room' }))
   await screen.findByRole('status')
 
-  await user.click(screen.getByRole('link', { name: 'My Bookings' }))
+  await user.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'My Bookings' }))
 
   const row = await screen.findByRole('button', { name: /Planning/ })
   expect(row).toHaveTextContent('11:00 – 12:00')
@@ -178,8 +195,54 @@ test('the session expiring on this page returns to login', async () => {
   await screen.findByRole('button', { name: /Team sync/ })
   api.expireSession()
 
-  await user.click(screen.getByRole('button', { name: 'Past' }))
+  await user.click(screen.getByRole('button', { name: 'Past & cancelled' }))
 
   expect(await screen.findByLabelText('Work email')).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Your session has ended')
+})
+
+// --- Grouping, confirmation and notifications (V1 polish) ---------------------------------
+
+test('bookings are grouped under date headings', async () => {
+  const api = createFakeApi()
+  withHistory(api)
+  renderApp('/bookings')
+  await screen.findByRole('button', { name: /Team sync/ })
+
+  const today = screen.getByRole('region', { name: /Sunday 6 December 2026/ })
+  expect(within(today).getByText('Today')).toBeInTheDocument()
+  expect(within(today).getByRole('button', { name: /Team sync/ })).toBeInTheDocument()
+  const later = screen.getByRole('region', { name: /Tuesday 8 December 2026/ })
+  expect(within(later).getByRole('button', { name: /Design review/ })).toBeInTheDocument()
+  expect(within(later).queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument()
+})
+
+test('cancelling is a separate, labelled confirmation step, and the result can be dismissed', async () => {
+  const api = createFakeApi()
+  withHistory(api)
+  const { user } = renderApp('/bookings')
+  await user.click(await screen.findByRole('button', { name: /Team sync/ }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Team sync' }))
+
+  await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+  const confirm = within(dialog.getByRole('group', { name: 'Cancel this booking?' }))
+  expect(confirm.getByText(/13:00 – 14:00 will become free/)).toBeInTheDocument()
+  expect(dialog.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument() // one decision at a time
+  await user.click(confirm.getByRole('button', { name: 'Yes, cancel booking' }))
+
+  const toast = await screen.findByRole('status')
+  expect(toast).toHaveTextContent('Cancelled: Team sync, Sun 6 Dec 2026, 13:00 – 14:00.')
+  await user.click(within(toast).getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+})
+
+test('a booking happening now is marked In progress, and the page links back to the schedule', async () => {
+  const api = createFakeApi()
+  api.addBooking({ title: 'Early stand-up', start_at: at(TODAY, '08:30'), end_at: at(TODAY, '09:30') }) // now is 09:00
+  renderApp('/bookings')
+
+  const row = await screen.findByRole('button', { name: /Early stand-up/ })
+  expect(row).toHaveTextContent('In progress')
+  expect(row).not.toHaveTextContent('Confirmed')
+  expect(screen.getByRole('link', { name: 'Go to schedule' })).toHaveAttribute('href', '/')
 })

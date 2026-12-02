@@ -56,7 +56,8 @@ The web app forwards `/api` requests to the API, so open http://localhost:5173.
 
 ## Test employees
 
-There is no sign-up screen. Test employees are created with a seed script, which is
+Unless self-service registration is switched on (see Registration, off by default),
+there is no sign-up screen. Test employees are created with a seed script, which is
 safe to run repeatedly: employees that already exist are left unchanged.
 
 ```powershell
@@ -206,6 +207,71 @@ reverse proxy, list the proxy in `TRUSTED_PROXIES`; the client is then the right
 client address from that header for connections from `127.0.0.1`, before the
 application sees it, and `TRUSTED_PROXIES` would no longer be the only setting that
 decides which proxies are believed.
+
+### Registration (optional, off by default)
+
+When `REGISTRATION_ENABLED=true`, people can create their own account at `/signup`, but
+only by proving they own the email address. No account exists until they do.
+
+1. They enter their full name and work email. The answer is always the same ("If this
+   email address can be registered, we have sent a link…"), whether or not the address
+   already has an account, so the form cannot be used to find out who is registered.
+   The email is sent after that answer, so its timing gives nothing away either.
+   - New address: an email with a link to finish, valid for 30 minutes.
+   - Address that already has an account (active or deactivated): a short notice that
+     an account exists. Nothing about that account changes; registration never
+     reactivates a deactivated employee or changes a password.
+   - The emails never include the name that was typed in.
+2. The link opens `/register/complete`, where they choose a password (at least 12
+   characters, as everywhere). That creates an ordinary active employee and sends them to
+   Sign in. They are not signed in automatically.
+
+Details:
+
+- The link is a stateless token signed with HMAC-SHA256 (`REGISTRATION_TOKEN_SECRET`): the
+  email, the name, its purpose and its expiry. Expired, altered and already-used links are
+  all refused with the same message. "Already used" works because using it creates the
+  account, so the email is then taken. Nothing is stored until then, so no migration is
+  needed. To invalidate every outstanding link at once, change the secret.
+- The token is in the URL fragment (`#…`), which browsers do not send to servers, and the
+  page removes it from the address bar as soon as it has read it.
+- Requests are rate-limited per source address (`REGISTRATION_MAX_PER_IP`, default 10) and
+  per email address (`REGISTRATION_MAX_PER_EMAIL`, default 3) in each
+  `LOGIN_RATE_WINDOW_SECONDS` window, counted before the address is looked up. The
+  per-email limit also stops the form being used to flood someone's inbox.
+- `REGISTRATION_EMAIL_DOMAINS` (optional) limits registration to listed domains. Unset, any
+  valid address may register.
+- Every new account is an ordinary employee: the API accepts only a name and an email when
+  asked, and only the link and a password when finishing. Any other field is refused.
+- While registration is off, `/auth/register` and `/auth/register/complete` answer 404 and
+  the Sign in page shows no Sign up link.
+
+**Required settings when it is on** (the API will not start without them, and never
+prints links instead of sending them): `REGISTRATION_TOKEN_SECRET`, `APP_BASE_URL` (the
+frontend's origin, also listed in `CORS_ORIGINS`; `https://` except on localhost),
+`SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM`.
+Mail is sent with STARTTLS and a verified certificate.
+
+**Gmail for a demonstration.** Use a dedicated Gmail account for the project, not a
+personal one:
+
+1. In that Google account, turn on 2-Step Verification, then create an **app password**
+   (Google Account → Security → App passwords). It is a 16-character code.
+2. In `.env`: `REGISTRATION_ENABLED=true`, `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`,
+   `SMTP_USERNAME=` the Gmail address, `SMTP_PASSWORD=` the app password,
+   `MAIL_FROM=Meeting Room Booking <the same Gmail address>`,
+   `APP_BASE_URL=http://localhost:5173`, and a new `REGISTRATION_TOKEN_SECRET`. Keep these
+   out of version control like the rest of `.env`.
+3. Restart the API. Revoke the app password when it is no longer needed.
+
+Notes for a demonstration:
+- The link points at `APP_BASE_URL`. With the app on `localhost`, open the email **on the
+  computer running the app**; a phone cannot reach `localhost`.
+- Send yourself a test registration beforehand. Company mail filters may delay or
+  quarantine mail from a Gmail address, and Gmail limits how much one account can send
+  per day.
+- If an email does not arrive, the API logs `Registration email could not be sent` with
+  the error type (never the address).
 
 ### Adding single sign-on later
 

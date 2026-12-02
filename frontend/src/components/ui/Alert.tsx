@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
 
-type Tone = 'error' | 'success' | 'info'
+type Tone = 'error' | 'warning' | 'success' | 'info'
 
 const TONE: Record<Tone, string> = {
   error: 'border-danger/30 bg-danger-soft text-danger',
-  success: 'border-available/30 bg-success-soft text-available',
-  info: 'border-line bg-booked text-ink',
+  // Something cannot be done here (a past date, a day the room is closed), not a failure.
+  warning: 'border-warning/30 bg-warning-soft text-warning',
+  success: 'border-success/30 bg-success-soft text-success',
+  info: 'border-line bg-surface text-ink-secondary',
 }
 
 interface AlertProps {

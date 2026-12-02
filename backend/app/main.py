@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, availability, bookings, health
+from app.api import auth, availability, bookings, health, registration
 from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
 from app.origin_check import OriginCheckMiddleware
@@ -20,9 +20,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Checked here, when the server starts, rather than when settings load, so that
     migrations and the seed script (which do not need it) still work without it.
     """
-    if get_settings().login_throttle_hash_secret is None:
+    settings = get_settings()
+    if settings.login_throttle_hash_secret is None:
         raise RuntimeError(
             "LOGIN_THROTTLE_HASH_SECRET is not set. Add it to .env (see README, Login protection)."
+        )
+    # Registration either works for real, with verification emails, or is off.
+    # There is no mode that skips sending the email.
+    if settings.registration_enabled and (missing := settings.missing_registration_settings()):
+        raise RuntimeError(
+            "REGISTRATION_ENABLED=true needs these settings too: "
+            f"{', '.join(missing)} (see README, Registration)."
         )
     yield
 
@@ -50,6 +58,7 @@ def create_app() -> FastAPI:
     api = APIRouter(prefix="/api/v1")
     api.include_router(health.router)
     api.include_router(auth.router)
+    api.include_router(registration.router)
     api.include_router(availability.router)
     api.include_router(bookings.router)
     app.include_router(api)

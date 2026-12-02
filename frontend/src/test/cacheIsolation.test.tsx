@@ -95,7 +95,7 @@ test('logging in clears earlier cached data before the new employee’s data is 
 
   await signIn(user, OMAR.email)
   await screen.findByText('Omar Test') // signed in as Omar
-  await user.click(screen.getByRole('link', { name: 'My Bookings' }))
+  await user.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'My Bookings' }))
 
   // While Omar's own list is still loading, Layla's never appears.
   expect(await screen.findByText('Loading your bookings…')).toBeInTheDocument()
@@ -131,7 +131,7 @@ test('a 401 ends the session, clears cached data, and the next employee never se
   await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })
 
   api.expireSession()
-  await user.click(screen.getByRole('button', { name: 'Past' })) // this request gets 401
+  await user.click(screen.getByRole('button', { name: 'Past & cancelled' })) // this request gets 401
 
   await screen.findByRole('button', { name: 'Sign in' })
   expect(screen.getByRole('status')).toHaveTextContent('Your session has ended. Please sign in again.')
@@ -170,8 +170,13 @@ test('repeated 401s do not loop or keep clearing', async () => {
   })
 
   await screen.findByRole('button', { name: 'Sign in' })
+  // The sign-in page asks once whether registration is on (a public request).
+  // Let it finish first, so the count below measures only what follows.
+  await waitFor(() => expect(api.callsTo('GET', '/auth/registration')).toHaveLength(1))
   const requestsAfterRedirect = api.calls.length
   await new Promise((resolve) => setTimeout(resolve, 100))
+
+  expect(api.callsTo('GET', '/auth/registration')).toHaveLength(1) // asked once, not in a loop
 
   expect(sessionUpdates).toBe(1) // signed out once, not once per 401
   expect(api.calls.length).toBe(requestsAfterRedirect) // nothing keeps re-requesting

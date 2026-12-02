@@ -20,6 +20,13 @@ export const OMAR: Employee = {
 /** Both fake employees use this password. */
 export const PASSWORD = 'correct-horse-battery'
 
+/** The registration endpoints' fixed answers, as the backend words them. */
+export const REGISTER_REQUESTED =
+  'If this email address can be registered, we have sent a link to it to finish creating the account. Check your inbox; the link expires soon.'
+export const LINK_INVALID =
+  'This link has expired, was already used or is not valid. Start again to get a new link.'
+export const LINK_EXPIRED = 'This link has expired. Request a new link to finish creating your account.'
+
 /** Tests run at 09:00 Kuwait time on Sunday 6 December 2026. */
 export const NOW = '2026-12-06T09:00:00+03:00'
 export const TODAY = '2026-12-06'
@@ -37,17 +44,17 @@ interface Call {
   credentials: RequestCredentials | undefined
 }
 
-type Failure = { status: number; detail?: string } | 'network'
+type Failure = { status: number; detail?: string; headers?: Record<string, string> } | 'network'
 
 /** Kuwait wall-clock time on a day, as the API writes it. */
 export function at(day: string, time: string): string {
   return `${day}T${time}:00+03:00`
 }
 
-function json(status: number, body: unknown): Response {
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
   })
 }
 
@@ -71,7 +78,15 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     /** Office hours as HH:MM, or null for a whole-day window. */
     hours: { open: '08:00', close: '18:00' } as { open: string; close: string } | null,
     nonWorkingDays: [] as string[],
+    /** REGISTRATION_ENABLED on the server (off by default, as there). */
+    registrationEnabled: false,
+    /** Every POST /auth/register body received. */
+    registrationRequests: [] as { full_name: string; email: string }[],
+    /** Accounts created through registration, with their passwords. */
+    registered: [] as { employee: Employee; password: string }[],
   }
+  /** Tokens of links that were "emailed" and not used yet. */
+  const links = new Map<string, { full_name: string; email: string; expired?: boolean }>()
   const calls: Call[] = []
   const failures = new Map<string, { failure: Failure; once: boolean }>()
   const gates = new Map<string, Promise<void>>()
@@ -187,12 +202,44 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
   }
 
   function route(method: string, path: string, query: URLSearchParams, body: unknown): Response {
+    if (method === 'GET' && path === '/auth/registration') {
+      return json(200, { enabled: state.registrationEnabled })
+    }
+    if (method === 'POST' && path === '/auth/register') {
+      if (!state.registrationEnabled) return json(404, { detail: 'Not Found' })
+      state.registrationRequests.push(body as { full_name: string; email: string })
+      return json(202, { detail: REGISTER_REQUESTED })
+    }
+    if (method === 'POST' && path === '/auth/register/complete') {
+      if (!state.registrationEnabled) return json(404, { detail: 'Not Found' })
+      const { token, password } = body as { token: string; password: string }
+      if (password.length < 12) {
+        return json(422, { detail: [{ msg: 'String should have at least 12 characters' }] })
+      }
+      const link = links.get(token)
+      if (!link) return json(400, { detail: LINK_INVALID })
+      if (link.expired) return json(410, { detail: LINK_EXPIRED })
+      links.delete(token) // works once
+      sequence += 1
+      const employee: Employee = {
+        id: `33333333-3333-4333-8333-${String(sequence).padStart(12, '0')}`,
+        full_name: link.full_name,
+        email: link.email,
+      }
+      state.registered.push({ employee, password })
+      return json(201, { detail: 'Your account is ready. You can now sign in.' })
+    }
     if (method === 'POST' && path === '/auth/login') {
       const { email, password } = body as { email: string; password: string }
-      const employee = [LAYLA, OMAR].find((e) => e.email === email.toLowerCase())
-      if (!employee || password !== PASSWORD) {
+      const accounts = [
+        ...[LAYLA, OMAR].map((employee) => ({ employee, password: PASSWORD })),
+        ...state.registered,
+      ]
+      const account = accounts.find((a) => a.employee.email === email.toLowerCase())
+      if (!account || password !== account.password) {
         return json(401, { detail: 'Invalid email or password' })
       }
+      const employee = account.employee
       state.loggedIn = true
       state.employee = employee
       return json(200, employee)
@@ -272,7 +319,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     if (planned) {
       if (planned.once) failures.delete(key)
       if (planned.failure === 'network') throw new TypeError('Failed to fetch')
-      return json(planned.failure.status, { detail: planned.failure.detail ?? 'Error' })
+      return json(planned.failure.status, { detail: planned.failure.detail ?? 'Error' }, planned.failure.headers)
     }
     return route(method, path, url.searchParams, body)
   })
@@ -282,6 +329,14 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     state,
     calls,
     addBooking,
+    /** "Email" a registration link for an address and return its token. */
+    /** A link as if emailed; `expired` makes it a genuine link whose time has passed. */
+    issueLink(email: string, fullName: string, { expired = false } = {}): string {
+      sequence += 1
+      const token = `link-token-${sequence}`
+      links.set(token, { email, full_name: fullName, expired })
+      return token
+    },
     /** Requests seen for one endpoint, e.g. callsTo('POST', '/bookings'). */
     callsTo: (method: string, path: string) =>
       calls.filter((call) => call.method === method && call.path === path),

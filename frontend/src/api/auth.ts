@@ -1,6 +1,14 @@
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { ApiError, apiRequest } from './client'
-import type { Employee, LoginRequest } from './types'
+import type {
+  CompleteRegistrationRequest,
+  Employee,
+  LoginRequest,
+  Message,
+  RegisterRequest,
+  RegistrationStatus,
+} from './types'
 
 export const SESSION_KEY = ['session'] as const
 
@@ -72,5 +80,52 @@ export function useLogout() {
       queryClient.setQueryData(SESSION_KEY, null)
       clearEmployeeData(queryClient)
     },
+  })
+}
+
+// --- Registration (public: a 401 here never means "your session ended") -------------
+
+/**
+ * Whether self-service registration is switched on; treated as off if it cannot
+ * be read. Deliberately kept out of the query cache: after sign-out that cache
+ * must hold nothing but the session (see queryClient.ts and its tests).
+ */
+export function useRegistrationStatus(): { isPending: boolean; enabled: boolean } {
+  const [status, setStatus] = useState<RegistrationStatus | null>(null)
+  useEffect(() => {
+    let current = true
+    apiRequest<RegistrationStatus>('/auth/registration', { skipUnauthorizedHandler: true })
+      .catch((): RegistrationStatus => ({ enabled: false }))
+      .then((answer) => {
+        if (current) setStatus({ enabled: answer.enabled === true })
+      })
+    return () => {
+      current = false
+    }
+  }, [])
+  return { isPending: status === null, enabled: status?.enabled ?? false }
+}
+
+/** Ask for an account. The answer is the same whether or not the address already has one. */
+export function useRegister() {
+  return useMutation({
+    mutationFn: (request: RegisterRequest) =>
+      apiRequest<Message>('/auth/register', {
+        method: 'POST',
+        body: request,
+        skipUnauthorizedHandler: true,
+      }),
+  })
+}
+
+/** Finish registering with the emailed link's token and a new password. Does not sign in. */
+export function useCompleteRegistration() {
+  return useMutation({
+    mutationFn: (request: CompleteRegistrationRequest) =>
+      apiRequest<Message>('/auth/register/complete', {
+        method: 'POST',
+        body: request,
+        skipUnauthorizedHandler: true,
+      }),
   })
 }

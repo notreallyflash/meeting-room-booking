@@ -34,7 +34,18 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 
-from sqlalchemy import Interval, and_, case, delete, func, literal, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Interval,
+    and_,
+    case,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
@@ -160,34 +171,14 @@ async def reserve_attempt(
     The caller must commit straight away, before any slow work, so that other
     processes see the reservation. Keep the returned Reservation to refund it.
     """
-    window = literal(timedelta(seconds=settings.login_rate_window_seconds), Interval())
-    expired = LoginThrottle.window_start <= func.now() - window
+    window = _window(settings)
     retry_after = None
     counters: list[tuple[str, datetime]] = []
     crossed: tuple[str, datetime] | None = None
     keys = _keys(ip, email, settings)
     account_key = keys[-1][0]
     for key_hash, limit in keys:
-        upsert = (
-            insert(LoginThrottle)
-            .values(key_hash=key_hash, window_start=func.now(), attempts=1)
-            .on_conflict_do_update(
-                index_elements=[LoginThrottle.key_hash],
-                set_={
-                    # Capped, so a client that keeps hammering cannot overflow the column.
-                    "attempts": case(
-                        (expired, 1), else_=func.least(LoginThrottle.attempts + 1, 1_000_000)
-                    ),
-                    "window_start": case((expired, func.now()), else_=LoginThrottle.window_start),
-                },
-            )
-            .returning(
-                LoginThrottle.attempts,
-                LoginThrottle.window_start,
-                func.ceil(func.extract("epoch", LoginThrottle.window_start + window - func.now())),
-            )
-        )
-        attempts, window_start, seconds_left = (await db.execute(upsert)).one()
+        attempts, window_start, seconds_left = await _charge(db, key_hash, window)
         counters.append((key_hash, window_start))
         if key_hash == account_key and attempts == limit + 1:
             # The upsert holds this row's lock until commit, so of all concurrent
@@ -198,9 +189,55 @@ async def reserve_attempt(
             retry_after = max(retry_after or 0, wait)
             break  # refused: no later counter (the email, after the IP) is charged
 
-    # Housekeeping: drop expired counters, a bounded batch at a time. SKIP LOCKED
-    # means this never waits for, or deadlocks with, another request that is
-    # updating one of them.
+    await _delete_expired(db, window)
+    return Reservation(
+        counters=tuple(counters), retry_after=retry_after, account_limit_crossed=crossed
+    )
+
+
+def _window(settings: Settings) -> ColumnElement[timedelta]:
+    return literal(timedelta(seconds=settings.login_rate_window_seconds), Interval())
+
+
+async def _charge(
+    db: AsyncSession, key_hash: str, window: ColumnElement[timedelta]
+) -> tuple[int, datetime, float]:
+    """Add one to a counter with a single atomic upsert: (attempts, window start, seconds left).
+
+    The row stays locked until the caller's transaction ends, so concurrent
+    attempts on the same key take turns and each sees the count before it.
+    """
+    expired = LoginThrottle.window_start <= func.now() - window
+    upsert = (
+        insert(LoginThrottle)
+        .values(key_hash=key_hash, window_start=func.now(), attempts=1)
+        .on_conflict_do_update(
+            index_elements=[LoginThrottle.key_hash],
+            set_={
+                # Capped, so a client that keeps hammering cannot overflow the column.
+                "attempts": case(
+                    (expired, 1), else_=func.least(LoginThrottle.attempts + 1, 1_000_000)
+                ),
+                "window_start": case((expired, func.now()), else_=LoginThrottle.window_start),
+            },
+        )
+        .returning(
+            LoginThrottle.attempts,
+            LoginThrottle.window_start,
+            func.ceil(func.extract("epoch", LoginThrottle.window_start + window - func.now())),
+        )
+    )
+    attempts, window_start, seconds_left = (await db.execute(upsert)).one()
+    return attempts, window_start, seconds_left
+
+
+async def _delete_expired(db: AsyncSession, window: ColumnElement[timedelta]) -> None:
+    """Housekeeping: drop expired counters, a bounded batch at a time.
+
+    SKIP LOCKED means this never waits for, or deadlocks with, another request
+    that is updating one of them.
+    """
+    expired = LoginThrottle.window_start <= func.now() - window
     expired_keys = (
         select(LoginThrottle.key_hash)
         .where(expired)
@@ -208,9 +245,35 @@ async def reserve_attempt(
         .with_for_update(skip_locked=True)
     )
     await db.execute(delete(LoginThrottle).where(LoginThrottle.key_hash.in_(expired_keys)))
-    return Reservation(
-        counters=tuple(counters), retry_after=retry_after, account_limit_crossed=crossed
-    )
+
+
+async def reserve_registration(
+    db: AsyncSession, settings: Settings, *, ip: str, email: str
+) -> int | None:
+    """Count one registration request; return Retry-After seconds if it is refused.
+
+    Counted like a login attempt, in the same table and window, under keys of
+    their own ("register-ip:..." first, then "register-email:..."), with
+    REGISTRATION_MAX_PER_IP and REGISTRATION_MAX_PER_EMAIL. Nothing is ever
+    refunded: every request may send an email. The per-email limit is what stops
+    the form being used to flood one inbox. The caller must commit.
+    """
+    window = _window(settings)
+    keys = [
+        (_hash(f"register-{_ip_key(ip)}", settings), settings.registration_max_per_ip),
+        (
+            _hash(f"register-email:{normalize_email(email)}", settings),
+            settings.registration_max_per_email,
+        ),
+    ]
+    retry_after = None
+    for key_hash, limit in keys:
+        attempts, _window_start, seconds_left = await _charge(db, key_hash, window)
+        if attempts > limit:
+            retry_after = max(1, int(seconds_left))
+            break  # refused for its IP: the email is not counted
+    await _delete_expired(db, window)
+    return retry_after
 
 
 def report_account_limit_crossed(reservation: Reservation, ip: str) -> None:

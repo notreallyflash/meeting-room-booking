@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useBooking, useCancelBooking } from '../../api/bookings'
 import { errorMessage } from '../../api/client'
 import {
@@ -34,6 +34,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingDetailsDialogProps) {
   const now = useNow()
   const [confirming, setConfirming] = useState(false)
+  const confirmId = useId()
   const cancel = useCancelBooking()
 
   // The owner can load the full record (description, current status). For
@@ -63,7 +64,7 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
           {booking.is_mine && <span className="text-muted"> (you)</span>}
         </Row>
         <Row label="Status">
-          <StatusBadge status={status} ended={ended} />
+          <StatusBadge status={status} ended={ended} inProgress={Date.parse(startAt) <= now} />
         </Row>
         {booking.is_mine && (
           <Row label="Description">
@@ -72,7 +73,7 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
             ) : description ? (
               <span className="whitespace-pre-wrap">{description}</span>
             ) : (
-              <span className="text-muted">None</span>
+              <span className="text-muted">No description</span>
             )}
           </Row>
         )}
@@ -85,34 +86,54 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
       )}
 
       {confirming ? (
-        <div className="mt-4 rounded-md border border-line bg-canvas p-3">
-          <p className="text-sm font-medium">Cancel this booking?</p>
-          <p className="mt-1 text-sm text-muted">
-            The time will become available for others to book. This cannot be undone.
+        // A second, explicit step, visually separate from closing the dialog.
+        <div
+          role="group"
+          aria-labelledby={confirmId}
+          className="mt-5 rounded-lg border border-danger/30 bg-danger-soft p-4"
+        >
+          <p id={confirmId} className="font-semibold text-danger">
+            Cancel this booking?
           </p>
-          <div className="mt-3 flex justify-end gap-2">
-            <Button onClick={() => setConfirming(false)} disabled={cancel.isPending} autoFocus>
+          <p className="mt-1 text-ink-secondary">
+            {formatTimeRange(startAt, endAt)} will become free for others to book. This cannot be
+            undone.
+          </p>
+          <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              onClick={() => setConfirming(false)}
+              disabled={cancel.isPending}
+              autoFocus
+              className="w-full sm:w-auto"
+            >
               Keep booking
             </Button>
             <Button
               variant="danger"
               disabled={cancel.isPending}
               onClick={() => cancel.mutate(booking.id, { onSuccess: () => onCancelled(booking) })}
+              className="w-full sm:w-auto"
             >
               {cancel.isPending ? 'Cancelling…' : 'Yes, cancel booking'}
             </Button>
           </div>
         </div>
       ) : (
-        <div className="mt-5 flex justify-between gap-2">
+        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
           {cancellable ? (
-            <Button onClick={() => setConfirming(true)} className="text-danger">
+            <Button
+              variant="danger-outline"
+              onClick={() => setConfirming(true)}
+              className="w-full sm:w-auto"
+            >
               Cancel booking
             </Button>
           ) : (
-            <span />
+            <span className="hidden sm:block" />
           )}
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={onClose} className="w-full sm:w-auto">
+            Close
+          </Button>
         </div>
       )}
     </Dialog>

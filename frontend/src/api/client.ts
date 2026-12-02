@@ -14,13 +14,22 @@ export type ApiErrorKind = 'network' | 'unauthorized' | 'conflict' | 'not_found'
 export class ApiError extends Error {
   readonly status: number
   readonly kind: ApiErrorKind
+  /** Seconds from the server's Retry-After header (429 and 503), or null without one. */
+  readonly retryAfterSeconds: number | null
 
-  constructor(status: number, kind: ApiErrorKind, message: string) {
+  constructor(status: number, kind: ApiErrorKind, message: string, retryAfterSeconds: number | null = null) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.kind = kind
+    this.retryAfterSeconds = retryAfterSeconds
   }
+}
+
+/** Retry-After as whole seconds; the API only sends the seconds form, so a date is ignored. */
+function retryAfterFrom(response: Response): number | null {
+  const value = response.headers.get('Retry-After')?.trim()
+  return value && /^\d+$/.test(value) ? Number(value) : null
 }
 
 const NETWORK_MESSAGE = 'Could not reach the server. Check your connection and try again.'
@@ -45,7 +54,7 @@ function messageFrom(body: unknown, status: number): string {
       .filter((msg): msg is string => typeof msg === 'string')
     if (messages.length > 0) return messages.join(' ')
   }
-  return `The request could not be completed (${status}).`
+  return 'Something went wrong. Please try again.'
 }
 
 type UnauthorizedHandler = () => void
@@ -97,7 +106,12 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     if (response.status >= 502 && response.status <= 504) {
       throw new ApiError(response.status, 'network', NETWORK_MESSAGE)
     }
-    throw new ApiError(response.status, kindOf(response.status), messageFrom(payload, response.status))
+    throw new ApiError(
+      response.status,
+      kindOf(response.status),
+      messageFrom(payload, response.status),
+      retryAfterFrom(response),
+    )
   }
   return payload as T
 }
