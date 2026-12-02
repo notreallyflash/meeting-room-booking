@@ -21,7 +21,6 @@ services:
     healthCheckPath: /api/v1/health/live
     # Deploy only by hand. autoDeploy is the older (deprecated) form of this setting;
     # autoDeployTrigger replaces it and takes precedence when both are present.
-    autoDeploy: false
     autoDeployTrigger: "off"
     envVars:
       # --- Database (Neon, DIRECT endpoint; see DEPLOYMENT.md for the exact format) ---
