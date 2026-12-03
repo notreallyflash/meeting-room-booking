@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 
 from app import main
 from app.api.registration import (
@@ -27,7 +28,9 @@ from app.api.registration import (
     SMTP_REASON_MAX_LENGTH,
     smtp_reason,
 )
+from app.auth import throttle
 from app.auth.registration import Registration, make_token
+from app.config import Settings
 from app.mail import SmtpMailer, get_mailer
 from app.main import app
 from app.models import Employee
@@ -93,7 +96,7 @@ def enabled(use_settings: SettingsSetter) -> Callable[..., object]:
     return apply
 
 
-ClientFrom = Callable[[str], AsyncClient]
+ClientFrom = Callable[..., AsyncClient]
 
 
 @pytest.fixture
@@ -101,9 +104,11 @@ async def client_from(client: AsyncClient) -> AsyncIterator[ClientFrom]:
     """Clients connecting from a chosen address (the `client` fixture wires up the DB)."""
     opened: list[AsyncClient] = []
 
-    def make(ip: str) -> AsyncClient:
+    def make(ip: str, headers: dict[str, str] | None = None) -> AsyncClient:
         http = AsyncClient(
-            transport=ASGITransport(app=app, client=(ip, 50000)), base_url="https://t"
+            transport=ASGITransport(app=app, client=(ip, 50000)),
+            base_url="https://t",
+            headers=headers,
         )
         opened.append(http)
         return http
@@ -645,6 +650,60 @@ async def test_requests_per_source_address_are_limited(
     assert len(mailer.sent) == 2
     other = await client_from("203.0.113.10").post(REGISTER, json=ask(email="user9@example.com"))
     assert other.status_code == 202
+
+
+EDGE_PEER = "10.231.0.9"  # stands for the hosting platform's internal proxy
+
+
+async def test_without_client_ip_header_a_spoofed_edge_header_is_ignored(
+    client_from: ClientFrom, enabled: Callable[..., object], mailer: RecordingMailer
+) -> None:
+    enabled(registration_max_per_ip=2)
+
+    statuses = [
+        (
+            await client_from(EDGE_PEER, {"CF-Connecting-IP": f"192.0.2.{n}"}).post(
+                REGISTER, json=ask(email=f"user{n}@example.com")
+            )
+        ).status_code
+        for n in range(3)
+    ]
+
+    assert statuses == [202, 202, 429]  # all counted against the connecting address
+    assert len(mailer.sent) == 2
+
+
+async def test_registration_uses_the_same_client_address_as_sign_in(
+    client_from: ClientFrom,
+    enabled: Callable[..., object],
+    mailer: RecordingMailer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enabled(client_ip_header="cf-connecting-ip", registration_max_per_ip=2)
+    resolved: list[str] = []
+    real = throttle.resolve_client_ip
+
+    def recording(request: Request, settings: Settings) -> str:
+        resolved.append(real(request, settings))
+        return resolved[-1]
+
+    monkeypatch.setattr(throttle, "resolve_client_ip", recording)
+    first = client_from(
+        EDGE_PEER, {"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "1.2.3.4"}
+    )
+    second = client_from(EDGE_PEER, {"CF-Connecting-IP": "198.51.100.8"})
+
+    statuses = [
+        (await first.post(REGISTER, json=ask(email=f"user{n}@example.com"))).status_code
+        for n in range(3)
+    ]
+    assert statuses == [202, 202, 429]  # the first client's own limit
+    assert (await second.post(REGISTER, json=ask(email="user9@example.com"))).status_code == 202
+    assert (
+        await client_from(EDGE_PEER).post(REGISTER, json=ask(email="u@example.com"))
+    ).status_code == 202
+    assert resolved == ["198.51.100.7"] * 3 + ["198.51.100.8", EDGE_PEER]
+    assert len(mailer.sent) == 4
 
 
 async def test_registration_does_not_touch_login_throttling_or_seeded_logins(

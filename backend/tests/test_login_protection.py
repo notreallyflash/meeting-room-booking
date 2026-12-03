@@ -11,6 +11,7 @@ from datetime import datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
@@ -448,6 +449,319 @@ def test_client_ip_resolution(
 def test_invalid_trusted_proxy_setting_is_rejected() -> None:
     with pytest.raises(ValueError, match="TRUSTED_PROXIES"):
         proxies("10.0.0.1,not-a-network")
+
+
+# --- Client address from the hosting edge's header (CLIENT_IP_HEADER) -----------------
+
+CF = "cf-connecting-ip"
+EDGE_PEER = "10.231.0.9"  # stands for the hosting platform's internal proxy
+
+
+def raw_request(peer: str | None, headers: list[tuple[str, str]]) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "client": (peer, 1234) if peer is not None else None,
+            "headers": [(name.encode(), value.encode()) for name, value in headers],
+        }
+    )
+
+
+def edge_settings(**overrides: object) -> Settings:
+    return make_settings(client_ip_header="cf-connecting-ip", **overrides)
+
+
+def test_client_ip_header_is_off_by_default() -> None:
+    assert Settings.model_fields["client_ip_header"].default is None
+    assert make_settings().client_ip_header is None
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ([], EDGE_PEER),  # missing (health checks, private network): the peer
+        ([(CF, "198.51.100.7")], "198.51.100.7"),
+        ([(CF, "2001:db8::7")], "2001:db8::7"),
+        ([(CF, "2001:DB8:0:0::7")], "2001:db8::7"),  # canonical form
+        ([(CF, "::ffff:198.51.100.7")], "198.51.100.7"),  # IPv4-mapped: the IPv4 client
+        # Repeated header, even with the same value: not believed.
+        ([(CF, "198.51.100.7"), (CF, "198.51.100.7")], EDGE_PEER),
+        ([(CF, "198.51.100.7"), (CF, "203.0.113.9")], EDGE_PEER),
+        # Lists, ports, brackets, zones, whitespace, empty, malformed: not believed.
+        ([(CF, "198.51.100.7, 203.0.113.9")], EDGE_PEER),
+        ([(CF, "198.51.100.7,203.0.113.9")], EDGE_PEER),
+        ([(CF, "198.51.100.7:443")], EDGE_PEER),
+        ([(CF, "[2001:db8::7]:443")], EDGE_PEER),
+        ([(CF, "[2001:db8::7]")], EDGE_PEER),
+        ([(CF, "fe80::1%eth0")], EDGE_PEER),
+        ([(CF, " 198.51.100.7")], EDGE_PEER),
+        ([(CF, "198.51.100.7\t")], EDGE_PEER),
+        ([(CF, "   ")], EDGE_PEER),
+        ([(CF, "")], EDGE_PEER),
+        ([(CF, "not-an-ip")], EDGE_PEER),
+        ([(CF, "198.51.100.256")], EDGE_PEER),
+        ([(CF, "01.2.3.4")], EDGE_PEER),  # leading zeros: ambiguous, refused
+        ([(CF, "1.2.3")], EDGE_PEER),
+        ([(CF, "１.2.3.4")], EDGE_PEER),  # non-ASCII digit
+        # Other headers are never read in this mode, alone or alongside it.
+        ([("x-forwarded-for", "192.0.2.1")], EDGE_PEER),
+        ([("true-client-ip", "192.0.2.1"), ("x-real-ip", "192.0.2.2")], EDGE_PEER),
+        ([("forwarded", "for=192.0.2.1")], EDGE_PEER),
+        ([("x-forwarded-for", "192.0.2.1"), (CF, "198.51.100.7")], "198.51.100.7"),
+        ([(CF, "198.51.100.7"), ("x-forwarded-for", "192.0.2.1, 10.0.0.1")], "198.51.100.7"),
+    ],
+)
+def test_edge_header_resolution(headers: list[tuple[str, str]], expected: str) -> None:
+    request = raw_request(EDGE_PEER, headers)
+
+    assert throttle.edge_header_ip(request, CF) == expected
+    assert throttle.resolve_client_ip(request, edge_settings()) == expected
+
+
+def test_edge_header_without_a_peer_falls_back_to_an_empty_address() -> None:
+    assert throttle.resolve_client_ip(raw_request(None, []), edge_settings()) == ""
+    request = raw_request(None, [(CF, "198.51.100.7")])
+    assert throttle.resolve_client_ip(request, edge_settings()) == "198.51.100.7"
+
+
+@pytest.mark.parametrize(
+    ("trusted", "peer", "forwarded_for"),
+    [
+        ("", "203.0.113.1", None),
+        ("", "203.0.113.1", "192.0.2.1"),
+        ("10.0.0.1", "10.0.0.1", "192.0.2.1"),
+        ("10.0.0.1", "10.0.0.2", "192.0.2.1"),
+        ("10.0.0.0/8", "10.0.0.1", "192.0.2.9, 192.0.2.1, 10.0.0.7"),
+        ("10.0.0.0/8", "10.0.0.1", "not-an-ip"),
+        ("::1", "::1", "2001:db8::5"),
+    ],
+)
+def test_disabled_header_keeps_the_previous_resolution_exactly(
+    trusted: str, peer: str, forwarded_for: str | None
+) -> None:
+    headers = [("x-forwarded-for", forwarded_for)] if forwarded_for else []
+    headers.append((CF, "198.51.100.99"))  # present, and ignored while the setting is off
+    request = raw_request(peer, headers)
+    settings = proxies(trusted)
+
+    assert throttle.resolve_client_ip(request, settings) == client_ip(
+        request, settings.trusted_proxies
+    )
+    assert throttle.resolve_client_ip(request, settings) != "198.51.100.99"
+
+
+@pytest.mark.parametrize("value", ["cf-connecting-ip", "CF-Connecting-IP", " CF-CONNECTING-IP "])
+def test_client_ip_header_accepts_cf_connecting_ip_in_any_case(value: str) -> None:
+    assert make_settings(client_ip_header=value).client_ip_header == "cf-connecting-ip"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "x-forwarded-for",
+        "X-Forwarded-For",
+        "true-client-ip",
+        "x-real-ip",
+        "forwarded",
+        "cf-connecting-ip,x-forwarded-for",
+        "cf-connecting-ipx",
+        "x-mrb-probe-7f3a9",
+        "*",
+        "",
+    ],
+)
+def test_client_ip_header_rejects_every_other_value_without_echoing_it(value: str) -> None:
+    with pytest.raises(ValidationError) as rejected:
+        make_settings(client_ip_header=value)
+    message = str(rejected.value)
+    assert "CLIENT_IP_HEADER must be cf-connecting-ip or unset" in message
+    if value.strip():
+        assert value not in message.replace("X-Forwarded-For and other", "")
+
+
+def test_client_ip_header_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLIENT_IP_HEADER", "CF-Connecting-IP")
+    assert make_settings().client_ip_header == "cf-connecting-ip"
+    monkeypatch.setenv("CLIENT_IP_HEADER", "")  # empty counts as unset
+    assert make_settings().client_ip_header is None
+    monkeypatch.setenv("CLIENT_IP_HEADER", "x-forwarded-for")
+    with pytest.raises(ValidationError, match="CLIENT_IP_HEADER"):
+        make_settings()
+
+
+def test_client_ip_header_and_trusted_proxies_cannot_both_be_set() -> None:
+    with pytest.raises(ValidationError) as rejected:
+        edge_settings(trusted_proxies="10.0.0.0/8")
+    message = str(rejected.value)
+    assert "set CLIENT_IP_HEADER or TRUSTED_PROXIES, not both" in message
+    assert "10.0.0.0" not in message
+    # Either one alone is fine.
+    assert edge_settings().trusted_proxies == []
+    assert proxies("10.0.0.0/8").client_ip_header is None
+
+
+def edge_client(client_from: ClientFrom, address: str | None, **extra_headers: str) -> AsyncClient:
+    """A browser reaching the app through the edge: same peer, its own header."""
+    headers = {**({CF: address} if address is not None else {}), **extra_headers}
+    return client_from(EDGE_PEER, headers=headers)
+
+
+async def wrong_login(http: AsyncClient, n: int, **kwargs: object) -> int:
+    response = await http.post(
+        LOGIN, json={"email": f"user{n}@example.com", "password": "wrong-password-1"}, **kwargs
+    )
+    return response.status_code
+
+
+async def test_when_disabled_a_spoofed_edge_header_is_ignored(
+    client_from: ClientFrom, use_settings: SettingsSetter
+) -> None:
+    use_settings(login_max_failures_per_ip=2, login_max_failures_per_account=100)
+
+    statuses = [await wrong_login(edge_client(client_from, f"192.0.2.{n}"), n) for n in range(3)]
+
+    assert statuses == [401, 401, 429]  # every made-up address counted against the peer
+
+
+async def test_two_clients_behind_the_edge_get_independent_ip_buckets(
+    client_from: ClientFrom, use_settings: SettingsSetter, db: AsyncSession
+) -> None:
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=2,
+        login_max_failures_per_account=100,
+    )
+    first = edge_client(client_from, "198.51.100.7")
+    second = edge_client(client_from, "198.51.100.8")
+
+    assert [await wrong_login(first, n) for n in range(3)] == [401, 401, 429]
+    assert await wrong_login(second, 10) == 401  # not affected by the first client
+    assert await wrong_login(edge_client(client_from, None), 11) == 401  # nor the peer itself
+
+    stored = await counters(db)
+    assert stored[counter_key("ip:198.51.100.7")][1] == 3
+    assert stored[counter_key("ip:198.51.100.8")][1] == 1
+    assert stored[counter_key(f"ip:{EDGE_PEER}")][1] == 1  # only the header-less request
+
+
+async def test_behind_the_edge_forwarded_for_cannot_change_the_bucket(
+    client_from: ClientFrom, use_settings: SettingsSetter
+) -> None:
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=2,
+        login_max_failures_per_account=100,
+    )
+
+    statuses = [
+        await wrong_login(
+            edge_client(client_from, "198.51.100.7", **{"X-Forwarded-For": f"192.0.2.{n}"}), n
+        )
+        for n in range(3)
+    ]
+
+    assert statuses == [401, 401, 429]
+
+
+async def test_behind_the_edge_unusable_headers_count_against_the_peer(
+    client_from: ClientFrom, use_settings: SettingsSetter
+) -> None:
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=3,
+        login_max_failures_per_account=100,
+    )
+    http = client_from(EDGE_PEER)
+
+    statuses = [
+        await wrong_login(http, 1, headers={CF: "198.51.100.7, 203.0.113.9"}),
+        await wrong_login(http, 2, headers={CF: "198.51.100.7:443"}),
+        await wrong_login(http, 3, headers=[(CF, "198.51.100.7"), (CF, "198.51.100.8")]),
+        await wrong_login(http, 4),  # missing
+    ]
+
+    assert statuses == [401, 401, 401, 429]  # all four counted against the one peer
+    # A well-formed header from the same peer still gets its own, untouched bucket.
+    assert await wrong_login(http, 5, headers={CF: "198.51.100.7"}) == 401
+
+
+async def test_behind_the_edge_ipv6_clients_are_counted_per_64_block(
+    client_from: ClientFrom, use_settings: SettingsSetter
+) -> None:
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=2,
+        login_max_failures_per_account=100,
+    )
+
+    async def attempt(address: str, n: int) -> int:
+        return await wrong_login(edge_client(client_from, address), n)
+
+    assert await attempt("2001:db8:0:1::1", 1) == 401
+    assert await attempt("2001:db8:0:1::2", 2) == 401
+    assert await attempt("2001:db8:0:1::ffff", 3) == 429  # same /64
+    assert await attempt("2001:db8:0:2::1", 4) == 401  # different /64
+
+
+async def test_behind_the_edge_the_account_limit_follows_the_email(
+    client_from: ClientFrom, make_employee: EmployeeFactory, use_settings: SettingsSetter
+) -> None:
+    await make_employee()
+    use_settings(client_ip_header="cf-connecting-ip", login_max_failures_per_account=2)
+    for address in ("198.51.100.1", "198.51.100.2"):
+        assert (await edge_client(client_from, address).post(LOGIN, json=WRONG)).status_code == 401
+
+    assert_throttled(await edge_client(client_from, "198.51.100.3").post(LOGIN, json=WRONG))
+    assert_throttled(await edge_client(client_from, "198.51.100.3").post(LOGIN, json=RIGHT))
+
+
+async def test_behind_the_edge_successful_logins_give_their_attempt_back(
+    client_from: ClientFrom, make_employee: EmployeeFactory, use_settings: SettingsSetter
+) -> None:
+    await make_employee()
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=2,
+        login_max_failures_per_account=100,
+    )
+    browser = edge_client(client_from, "198.51.100.7")
+
+    statuses = []
+    for body in (WRONG, RIGHT, RIGHT, WRONG, WRONG):
+        statuses.append((await browser.post(LOGIN, json=body)).status_code)
+
+    assert statuses == [401, 200, 200, 401, 429]
+
+
+async def test_behind_the_edge_counters_store_no_raw_address(
+    client_from: ClientFrom, use_settings: SettingsSetter, db: AsyncSession
+) -> None:
+    use_settings(client_ip_header="cf-connecting-ip")
+    await wrong_login(edge_client(client_from, "198.51.100.23"), 1)
+
+    rows = (await db.execute(select(LoginThrottle))).scalars().all()
+    stored = " ".join(f"{row.key_hash} {row.window_start} {row.attempts}" for row in rows)
+    assert counter_key("ip:198.51.100.23") in stored
+    assert "198.51.100.23" not in stored
+
+
+async def test_behind_the_edge_the_limit_warning_names_the_resolved_address(
+    client_from: ClientFrom,
+    make_employee: EmployeeFactory,
+    use_settings: SettingsSetter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.auth.throttle")
+    await make_employee()
+    use_settings(client_ip_header="cf-connecting-ip", login_max_failures_per_account=1)
+    browser = edge_client(client_from, "198.51.100.44")
+    assert (await browser.post(LOGIN, json=WRONG)).status_code == 401
+
+    assert_throttled(await browser.post(LOGIN, json=WRONG))
+    (warning,) = limit_warnings(caplog)
+    assert warning.triggering_request_source_ip == "198.51.100.44"
+    assert EDGE_PEER not in warning.getMessage()
+    assert EMAIL not in warning.getMessage()
 
 
 # --- Stored records -------------------------------------------------------------------

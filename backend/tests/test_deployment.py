@@ -323,3 +323,52 @@ async def test_liveness_needs_no_sign_in_and_reveals_nothing(build_app: AppFacto
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://t") as http:
         response = await http.get("/api/v1/health/live")
     assert json.loads(response.content) == {"status": "ok"}
+
+
+# --- Client-address trust in the deployment files (DEPLOYMENT.md, section 3) -------------
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def render_env_vars() -> dict[str, str | None]:
+    """render.yaml's envVars: key -> literal value (None for sync/generateValue entries)."""
+    found: dict[str, str | None] = {}
+    key = None
+    for line in (REPO / "render.yaml").read_text(encoding="utf-8").splitlines():
+        stripped = line.split("#", 1)[0].strip()
+        if stripped.startswith("- key:"):
+            key = stripped.removeprefix("- key:").strip()
+            found[key] = None
+        elif key and stripped.startswith("value:"):
+            found[key] = stripped.removeprefix("value:").strip().strip("\"'")
+    return found
+
+
+def test_render_blueprint_is_read_as_expected() -> None:
+    env = render_env_vars()
+    assert env["SESSION_COOKIE_SECURE"] == "true"  # the parser above sees literal values
+    assert "DATABASE_URL" in env and env["DATABASE_URL"] is None
+
+
+def test_deployment_never_trusts_forwarded_for_headers_wholesale() -> None:
+    env = render_env_vars()
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    instructions = "\n".join(
+        line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")
+    )
+    # Uvicorn keeps its default (loopback only): no forwarded header from a remote peer.
+    assert "FORWARDED_ALLOW_IPS" not in env
+    assert "FORWARDED_ALLOW_IPS" not in instructions
+    assert "--forwarded-allow-ips" not in instructions
+    # The app's X-Forwarded-For trust is not configured by the deployment files.
+    assert "TRUSTED_PROXIES" not in env
+    assert "TRUSTED_PROXIES" not in instructions
+
+
+def test_client_ip_header_in_the_blueprint_can_only_be_the_edge_header() -> None:
+    env = render_env_vars()
+    instructions = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    assert "CLIENT_IP_HEADER=" not in instructions  # decided per deployment, not baked in
+    if "CLIENT_IP_HEADER" in env:  # off until verified in production (section 3)
+        assert env["CLIENT_IP_HEADER"] == "cf-connecting-ip"
+        assert "TRUSTED_PROXIES" not in env

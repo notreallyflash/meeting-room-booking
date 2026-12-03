@@ -45,7 +45,7 @@ async def login(
     settings: AppSettings,
 ) -> EmployeeOut:
     # 1. Count the attempt (shared across processes) before any password hashing.
-    ip = throttle.client_ip(request, settings.trusted_proxies)
+    ip = throttle.resolve_client_ip(request, settings)
     reservation = await throttle.reserve_attempt(db, settings, ip=ip, email=body.email)
     await db.commit()
     throttle.report_account_limit_crossed(reservation, ip)  # only once it is committed

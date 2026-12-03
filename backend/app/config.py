@@ -42,6 +42,9 @@ MAX_SESSION_HOURS = 168
 # Login throttling must stay temporary: a window over a day is close to a
 # lockout, and very large values overflow timedelta.
 MAX_LOGIN_RATE_WINDOW_SECONDS = 86_400
+# Headers CLIENT_IP_HEADER may name: set and overwritten by the hosting edge on every
+# public request. X-Forwarded-For is deliberately absent (a client can add entries).
+CLIENT_IP_HEADERS = frozenset({"cf-connecting-ip"})
 # A verification link is a credential in an inbox; it should not live for days.
 MAX_REGISTRATION_LINK_MINUTES = 24 * 60
 
@@ -186,6 +189,12 @@ class Settings(BaseSettings):
     # Reverse proxies whose X-Forwarded-For header is believed (IPs or CIDR ranges).
     # Empty: the header is ignored and the connecting address is the client.
     trusted_proxies: Annotated[list[IPv4Network | IPv6Network], NoDecode] = []
+    # Opt-in: take the client's address from this one header, which the hosting edge
+    # sets and overwrites on every public request (DEPLOYMENT.md, section 3). Only
+    # "cf-connecting-ip" is accepted. Unset (the default): the connecting address,
+    # or TRUSTED_PROXIES, as before. Never set it where requests can reach the app
+    # without passing that edge: clients could then choose their own address.
+    client_ip_header: str | None = None
     # Key for the HMAC that hides emails and addresses in login_throttles. Required to
     # run the API (checked at startup); must be the same for every API process that
     # shares the database. There is deliberately no default.
@@ -399,6 +408,19 @@ class Settings(BaseSettings):
             return networks
         return value
 
+    @field_validator("client_ip_header", mode="before")
+    @classmethod
+    def _known_client_ip_header(cls, value: object) -> object:
+        # The message names the rule, never the configured value.
+        if value is None:
+            return None
+        if isinstance(value, str) and value.strip().lower() in CLIENT_IP_HEADERS:
+            return value.strip().lower()
+        raise ValueError(
+            "CLIENT_IP_HEADER must be cf-connecting-ip or unset; X-Forwarded-For and "
+            "other headers are not accepted (DEPLOYMENT.md, section 3)"
+        )
+
     @field_validator("working_days", mode="before")
     @classmethod
     def _split_working_days(cls, value: object) -> object:
@@ -460,6 +482,15 @@ class Settings(BaseSettings):
             )
         if self.max_booking_duration_hours * 60 < self.slot_minutes:
             raise ValueError("MAX_BOOKING_DURATION_HOURS must allow at least one slot")
+        return self
+
+    @model_validator(mode="after")
+    def _one_client_ip_source(self) -> Self:
+        # Two ways of reading forwarded addresses at once would be ambiguous: refuse.
+        if self.client_ip_header is not None and self.trusted_proxies:
+            raise ValueError(
+                "set CLIENT_IP_HEADER or TRUSTED_PROXIES, not both (DEPLOYMENT.md, section 3)"
+            )
         return self
 
     @model_validator(mode="after")

@@ -32,7 +32,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+from ipaddress import IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
 
 from sqlalchemy import (
     ColumnElement,
@@ -85,6 +85,43 @@ class Reservation:
     @property
     def throttled(self) -> bool:
         return self.retry_after is not None
+
+
+def resolve_client_ip(request: Request, settings: Settings) -> str:
+    """The address to throttle, the one way every endpoint should ask for it.
+
+    With CLIENT_IP_HEADER set, only that header is read (see edge_header_ip);
+    otherwise the connecting peer, or X-Forwarded-For behind TRUSTED_PROXIES
+    (see client_ip). Settings refuse to have both configured.
+    """
+    if settings.client_ip_header is not None:
+        return edge_header_ip(request, settings.client_ip_header)
+    return client_ip(request, settings.trusted_proxies)
+
+
+def edge_header_ip(request: Request, header: str) -> str:
+    """The address in `header`, set by the hosting edge; else the connecting peer.
+
+    Believed only when the request carries the header exactly once and its value
+    is one plain IPv4 or IPv6 address: no list, no port, no zone, no whitespace.
+    Anything else (missing, as on health checks and private-network requests;
+    repeated; malformed) falls back to the peer, never to another header.
+    X-Forwarded-For is not read here.
+    """
+    peer = request.client.host if request.client else ""
+    values = request.headers.getlist(header)
+    if len(values) != 1:
+        return peer
+    value = values[0]
+    if not value or "%" in value or any(char.isspace() for char in value):
+        return peer
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return peer
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped  # one IPv4 client, one counter, however written
+    return str(address)
 
 
 def client_ip(request: Request, trusted_proxies: TrustedProxies) -> str:

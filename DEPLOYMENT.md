@@ -90,75 +90,130 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 | `MAIL_FROM` | `Meeting Room Booking <verified-sender@...>` (section 7). |
 | `MAIL_REPLY_TO` | Optional. One bare address that replies go to, sent as Reply-To. Useful because Brevo replaces a Gmail sender address (section 7). Leave unset for no Reply-To. |
 | `ROOM_NAME`, `OFFICE_TIMEZONE`, `SLOT_MINUTES` | `HQ Meeting Room`, `Asia/Kuwait`, `30` |
-| `FORWARDED_ALLOW_IPS` | Leave unset at first. Uvicorn's default, `127.0.0.1,::1`, trusts no remote proxy. See section 3. |
-| `TRUSTED_PROXIES` | Leave unset (empty). |
+| `CLIENT_IP_HEADER` | Leave unset until the checks in section 3 pass, then `cf-connecting-ip` (the only accepted value). |
+| `FORWARDED_ALLOW_IPS` | Leave unset. Uvicorn's default, `127.0.0.1,::1`, trusts no remote proxy. Never `*`. See section 3. |
+| `TRUSTED_PROXIES` | Leave unset (empty). It cannot be combined with `CLIENT_IP_HEADER`. |
 | Optional booking policy | `OFFICE_OPEN`, `OFFICE_CLOSE`, `WORKING_DAYS`, `MAX_BOOKING_MINUTES`, `MAX_ADVANCE_DAYS`: only once approved. |
 
 `FRONTEND_DIST_DIR` and `PORT` are set by the Dockerfile. Do not set
 `TEST_DATABASE_URL` on Render.
 
-## 3. Proxy headers and client IPs (**VERIFY** after the first deploy, before the supervisor gets access)
+## 3. Proxy headers and client IPs (**VERIFY** before the supervisor gets access)
 
-**What the image does now.** Uvicorn runs with `--proxy-headers` but trusts
-forwarded headers only from `FORWARDED_ALLOW_IPS`. Left unset, that is uvicorn's
-default `127.0.0.1,::1`, which trusts no remote proxy. The app's own
-`TRUSTED_PROXIES` is empty. Nothing reads `True-Client-IP` or `CF-Connecting-IP`.
-This stays until the checks below have been done on the real service.
-
-**Why it matters.** Sign-in and registration throttling count per source IP.
-Behind Render, the TCP peer is Render's proxy. Until the client IP is recovered
-correctly, every visitor shares one bucket (or a few, one per proxy node): 50
+**Why it matters.** Sign-in and registration throttling count per source IP, as
+well as per email address. Behind Render, the TCP peer the app sees is Render's
+internal proxy (a private `10.x` address), not the visitor. With the defaults,
+every visitor therefore shares one IP bucket (or a few, one per proxy node): 50
 failed sign-ins or 10 registration requests from *anyone* within 15 minutes would
-make *everyone* wait. Per-account limits are unaffected. Fix this before the
-supervisor is given access.
+make *everyone* wait. Per-account limits are unaffected.
 
-**What is known.** Render documents none of its forwarded headers and no proxy
-address range; its edge uses Cloudflare. The only statements are on Render's
-feedback board, not in the docs: Render's CEO (2021) says the first
-`X-Forwarded-For` entry is set to the real client, while a later user report says
-Render only appends to whatever the client sent. Uvicorn picks the **right-most**
-entry that is not a trusted proxy. That is spoof-proof only if the proxy we trust
-appends the real client's address. `FORWARDED_ALLOW_IPS=*` would make uvicorn
-take the **left-most** entry, which a client can forge, so it must never be used.
+**Defaults (safe, coarse).** `CLIENT_IP_HEADER`, `TRUSTED_PROXIES` and
+`FORWARDED_ALLOW_IPS` are all unset. Uvicorn runs with `--proxy-headers`, but its
+default `FORWARDED_ALLOW_IPS` (`127.0.0.1,::1`) trusts no remote proxy, and the app
+reads no forwarded header. No client can choose its address; everyone shares the
+peer's bucket.
 
-**Post-deployment checks, in order:**
+**The opt-in strategy: `CLIENT_IP_HEADER=cf-connecting-ip`.** When set, the app
+takes the client's address from the `CF-Connecting-IP` header, and from nothing
+else (`backend/app/auth/throttle.py`, `resolve_client_ip`). Sign-in and
+registration both use it. The header is believed only when it appears exactly
+once and holds one plain IPv4 or IPv6 address (no list, port, brackets, zone or
+whitespace). Otherwise, and whenever it is missing, the app falls back to the
+connecting peer, which is today's behaviour. IPv6 clients are still counted per
+/64, and only HMACs of addresses are stored. `CF-Connecting-IP` is the only value
+accepted; anything else, `X-Forwarded-For` and `True-Client-IP` included, stops the
+API at start-up, as does setting `CLIENT_IP_HEADER` together with `TRUSTED_PROXIES`.
 
-1. **Find the peer address.** Open the site, then read Render's **Logs**. Uvicorn's
-   access lines begin with the address it saw, e.g.
-   `10.x.y.z:port - "GET /api/v1/auth/me HTTP/1.1" 401`. Note the addresses over a
-   few requests and a few minutes, and whether they all fall in one private range.
-2. **Find your own public IP** (your router's status page, or any "what is my IP"
-   page), and compare it with the `clientIP` Render records for your request in its
-   request logs.
-3. **Narrow the trust**, only if step 1 shows a stable private range (for example
-   `10.0.0.0/8`): set `FORWARDED_ALLOW_IPS` to that CIDR, never `*`, and redeploy.
-   Check the value carefully: uvicorn silently ignores a malformed entry (it is
-   treated as a non-matching literal), which would leave trust off without
-   warning. Free web services cannot *receive* private-network traffic, so only
-   Render's proxy connects from that range.
-4. **Confirm the real IP is recovered.** The access log must now show *your*
-   public IP from step 2.
-   * If it shows a Cloudflare address instead, the right-most entry is not the
-     client. **Stop and revert `FORWARDED_ALLOW_IPS`.** The remedy then needs a
-     code change: read one specific header that Render's proxy sets and
-     overwrites. That should be done only after step 5 proves clients cannot
-     forge it.
-5. **Spoofing tests.** Send each forged header and confirm the log still shows
-   your real IP, never the forged one:
+**What this trusts, and why it is safe on Render's free plan.**
+* Render's edge sets the header. Render's docs say all public traffic to a web
+  service passes Cloudflare and Render's load balancer, and the service's port
+  is not directly reachable from the internet
+  ([web services](https://render.com/docs/web-services),
+  [DDoS protection](https://render.com/docs/ddos-protection)). Cloudflare sets
+  `CF-Connecting-IP` on every request it proxies. Observations of Render
+  (not Render documentation) show a client-supplied `CF-Connecting-IP` is refused
+  at the edge (403, Cloudflare error 1000). **This depends on Render's edge
+  behaviour, which Render does not document as a contract**: hence opt-in, and
+  verified on the real service before use.
+* Private-network traffic does **not** pass the edge, so it could carry any
+  header. Render's docs say *free* web services cannot *receive* private-network
+  requests ([private network](https://render.com/docs/private-network)), so today
+  every request comes through the edge, and header-less ones (health checks)
+  fall back to the peer.
+* **Reassess this trust model before**: moving the service to a paid plan, adding
+  any other service to the same Render workspace that could call it privately,
+  putting another proxy or CDN in front of it, or moving off Render. If in doubt,
+  unset `CLIENT_IP_HEADER`.
+* Never set `CLIENT_IP_HEADER` where requests can reach the app without passing
+  Render's edge (local development, Docker Compose): any client could then choose
+  its own address and get around the per-IP limit (not the per-account one).
+
+**Why not `X-Forwarded-For` or trusted proxy ranges.**
+* A client can put anything in `X-Forwarded-For`; proxies append to it. On Render
+  the observed chain is `client-supplied…, real client, Cloudflare, Render`. The
+  left-most entry is forgeable, and the right-most entry that is not a trusted
+  proxy is a **Cloudflare** address unless every Cloudflare range is trusted too.
+* That would need Render's internal proxy range, which Render does not publish.
+  An address seen in the logs (such as the health checker's `10.231.27.132`) is
+  not a documented, permanent range.
+* `FORWARDED_ALLOW_IPS=*`, or a catch-all `TRUSTED_PROXIES` (refused at start-up
+  anyway), would let any client choose its address. Never use either. Keep
+  `FORWARDED_ALLOW_IPS` and `TRUSTED_PROXIES` unset on Render; tests check that
+  `render.yaml` and the `Dockerfile` do not set them.
+
+**Production rollout and verification, in order** (each step is a deliberate
+action; do not skip one):
+
+1. Deploy the version containing `CLIENT_IP_HEADER` support with the setting
+   **unset**. Behaviour is unchanged.
+2. In Render's **Environment**, add `CLIENT_IP_HEADER` = `cf-connecting-ip` and
+   save (Render redeploys). Confirm the service starts and `/api/v1/health/live`
+   answers 200.
+3. **Is the real address recovered?** Uvicorn's access log keeps showing the
+   peer (`10.x`), so use the account-limit warning instead, which names the
+   resolved address. From a phone on mobile data, sign in 11 times with an
+   address that belongs to no one, such as `ip-check-1@example.com`, and any
+   password. The 11th attempt logs
+   `Login throttle: account limit exceeded ... Triggering request's source IP: …`.
+   That IP must be the phone's public IP (check it on the phone). Unknown
+   addresses are counted exactly like real ones; no account is affected.
+4. **Can it be forged?** From the laptop (Windows PowerShell), make the 11
+   attempts for `ip-check-2@example.com` with forged headers on each:
+   ```powershell
+   $site = 'https://meeting-room-booking-zzjb.onrender.com'
+   $body = @{ email = 'ip-check-2@example.com'; password = 'not-a-real-password' } | ConvertTo-Json
+   $forged = @{ 'X-Forwarded-For' = '203.0.113.77'; 'True-Client-IP' = '203.0.113.78' }
+   1..11 | ForEach-Object {
+     try { Invoke-RestMethod -Method Post -Uri "$site/api/v1/auth/login" -ContentType 'application/json' -Headers $forged -Body $body }
+     catch { $_.Exception.Response.StatusCode.value__ }
+   }
    ```
-   curl -H "X-Forwarded-For: 203.0.113.77"            https://<service>.onrender.com/api/v1/health/live
-   curl -H "X-Forwarded-For: 203.0.113.77, 198.51.100.9" https://<service>.onrender.com/api/v1/health/live
-   curl -H "True-Client-IP: 203.0.113.77"             https://<service>.onrender.com/api/v1/health/live
-   curl -H "CF-Connecting-IP: 203.0.113.77"           https://<service>.onrender.com/api/v1/health/live
+   Expect ten `401` and one `429`. The warning in Render's log must show the
+   laptop's real public IP, never `203.0.113.x`. Then, in the same window, send
+   one request with a forged `CF-Connecting-IP`:
+   ```powershell
+   $cf = @{ 'CF-Connecting-IP' = '203.0.113.79' }
+   try { Invoke-RestMethod -Method Post -Uri "$site/api/v1/auth/login" -ContentType 'application/json' -Headers $cf -Body $body }
+   catch { $_.Exception.Response.StatusCode.value__ }
    ```
-6. **Throttling isolation.** Make 3 wrong sign-ins from a phone on mobile data
-   (a different IP), then sign in correctly from the laptop. The laptop must not
-   be throttled. Per-account limits still apply to both.
-7. Leave `TRUSTED_PROXIES` empty: once trust is set, uvicorn has already replaced
-   the peer address with the client's.
+   The edge should refuse it (`403`). If the app answers instead (`401` or
+   `429`), repeat the 11 attempts with `-Headers $cf` and a body for
+   `ip-check-3@example.com`: the logged IP must still be the laptop's real one,
+   or **roll back** (below).
+5. **Isolation.** Make 3 wrong sign-ins from the phone, then sign in correctly
+   with a demo account from the laptop: the laptop is not affected.
 
-If any check fails, keep the current default (shared bucket: safe, only coarser
-throttling) and report it rather than widening trust.
+These checks cost 26 failed attempts (37 if step 4's extra check is needed),
+each counted against your own address and against made-up accounts only.
+
+**Rollback.** If any step fails, or the trust assumptions above stop holding:
+remove `CLIENT_IP_HEADER` in Render's Environment and save (Render redeploys).
+The app is back to the shared peer bucket: safe, only coarser. No database change
+is involved; throttle counters expire within 15 minutes. To roll back the code
+itself, redeploy the previous commit by hand in Render (auto-deploy is off).
+
+Leave `CLIENT_IP_HEADER` out of `render.yaml` until the checks have passed; a
+test allows it there only with the value `cf-connecting-ip`.
 
 ## 4. Neon connection string
 
@@ -455,7 +510,7 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 4. Create the Render service from `render.yaml` (Blueprint) or by hand with the same settings. The region (Frankfurt) cannot be changed later, and auto-deploy is off (`autoDeployTrigger: "off"`), so each deploy is started by hand.
 5. After the first deploy:
    * set `CORS_ORIGINS`/`APP_BASE_URL` to the assigned origin, copied from the service page (it may carry a suffix such as `-zzjb`);
-   * verify proxy IPs (section 3);
+   * leave `CLIENT_IP_HEADER` unset at first, then enable and verify it as in section 3 (never set `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`);
    * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`). The health check does not log why the database is `unavailable`; the reason appears in Render's log at the first request that needs the database (a sign-in then fails with 500). `root certificate file ... does not exist` means `PGSSLROOTCERT` is missing, `CERTIFICATE_VERIFY_FAILED` that it names the wrong file or the URL's host is wrong (section 4). `relation "employees" does not exist` means the schema was not created (section 5). `connection is insecure (try using 'sslmode=require')` means `ssl=verify-full` did not reach the driver (section 4); the start-up `Database TLS:` line shows what it received. The database check waits at most 2 s, so the first call after Neon has been idle can report `unavailable` while Neon resumes: repeat it once. Fix the setting; never weaken `ssl=verify-full`.
 6. Set up Brevo and run the delivery test (section 7), then decide on `REGISTRATION_ENABLED`.
 7. Rehearse the demo once from a phone and from another network.

@@ -168,7 +168,7 @@ async def register(
         allowed = ", ".join(settings.registration_email_domains or [])
         raise HTTPException(422, f"Use an email address at {allowed}.")
 
-    ip = throttle.client_ip(request, settings.trusted_proxies)
+    ip = throttle.resolve_client_ip(request, settings)
     retry_after = await throttle.reserve_registration(db, settings, ip=ip, email=body.email)
     await db.commit()
     if retry_after is not None:
