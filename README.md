@@ -144,6 +144,7 @@ technical safeguards, not approved policy; change them in `.env` (restart the AP
 | `LOGIN_HASH_CONCURRENCY` | `4` | Password checks running at once, per API process |
 | `LOGIN_HASH_QUEUE` | `32` | Further password checks allowed to wait, per API process |
 | `TRUSTED_PROXIES` | empty | Reverse proxies (IPs/CIDRs) whose `X-Forwarded-For` is believed; `0.0.0.0/0` and `::/0` are refused |
+| `CLIENT_IP_HEADER` | unset | Render only: `cf-connecting-ip` (the only accepted value) takes the client address from that edge header. Cannot be combined with `TRUSTED_PROXIES`; see below |
 | `LOGIN_THROTTLE_HASH_SECRET` | **none; required** | Key for hashing emails and addresses in the throttle table |
 
 - Every attempt is counted for the source address and, unless that address is already
@@ -207,6 +208,30 @@ reverse proxy, list the proxy in `TRUSTED_PROXIES`; the client is then the right
 client address from that header for connections from `127.0.0.1`, before the
 application sees it, and `TRUSTED_PROXIES` would no longer be the only setting that
 decides which proxies are believed.
+
+**Client address on Render (`CLIENT_IP_HEADER`, optional, off by default).** Behind
+Render, every visitor arrives from Render's internal proxy, so with the defaults they
+all share one per-address counter (safe, only coarse). Setting
+`CLIENT_IP_HEADER=cf-connecting-ip` makes the API take the client address from the
+`CF-Connecting-IP` header that Render's Cloudflare edge sets on every public request.
+The header is believed only when the direct connection comes from a private address
+(RFC 1918 IPv4 or IPv6 unique-local, as Render's proxy does) and the request carries
+it exactly once with one plain IP address; otherwise the direct connection's address
+is used, and no other header is ever read. `cf-connecting-ip` is the only accepted
+value: `X-Forwarded-For`, `True-Client-IP` and anything else are refused at start-up,
+as is combining it with `TRUSTED_PROXIES`.
+- It relies on Render's edge always setting the header and on the app being
+  reachable only through that edge. That is observed Render behaviour, not a
+  documented contract, so verify it on the real service first (DEPLOYMENT.md,
+  section 3, with rollback steps).
+- Do not use `X-Forwarded-For` for this on Render: clients can add entries, and the
+  right-most untrusted entry is a Cloudflare address unless Cloudflare's and Render's
+  unpublished proxy ranges were all trusted. Never trust every proxy
+  (`FORWARDED_ALLOW_IPS=*`, `0.0.0.0/0`): any client could then choose its address.
+- Leave it unset everywhere else (local development, Docker Compose, other hosts).
+  Reassess it before changing the Render plan, allowing private-network access to the
+  service, or putting another proxy or CDN in front: a private caller that bypasses
+  the edge could set the header itself.
 
 ### Registration (optional, off by default)
 
@@ -455,7 +480,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `SESSION_COOKIE_SECURE` | no | Send the login cookie over HTTPS only (default `true`). `false` is accepted only when every `CORS_ORIGINS` entry is an `http://` loopback origin |
 | `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |
 | `MAX_REQUEST_BODY_BYTES` | no | Largest request body accepted, in bytes (default `65536`, minimum `1024`) |
-| `LOGIN_*`, `TRUSTED_PROXIES` | no | Login throttling and proxy trust (see Login protection) |
+| `LOGIN_*`, `TRUSTED_PROXIES`, `CLIENT_IP_HEADER` | no | Login throttling and proxy trust (see Login protection) |
 | `ROOM_NAME` | yes | Display name of the room |
 | `OFFICE_TIMEZONE` | yes | IANA time zone, e.g. `Asia/Kuwait` |
 | `SLOT_MINUTES` | yes | Slot length; must divide 24 hours evenly |

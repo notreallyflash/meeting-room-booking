@@ -116,10 +116,16 @@ peer's bucket.
 **The opt-in strategy: `CLIENT_IP_HEADER=cf-connecting-ip`.** When set, the app
 takes the client's address from the `CF-Connecting-IP` header, and from nothing
 else (`backend/app/auth/throttle.py`, `resolve_client_ip`). Sign-in and
-registration both use it. The header is believed only when it appears exactly
-once and holds one plain IPv4 or IPv6 address (no list, port, brackets, zone or
-whitespace). Otherwise, and whenever it is missing, the app falls back to the
-connecting peer, which is today's behaviour. IPv6 clients are still counted per
+registration both use it. The header is believed only when both of these hold:
+* **the direct connecting peer is a private address**: RFC 1918 IPv4
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or IPv6 unique-local
+  (`fc00::/7`), as Render's internal proxy is. A public, loopback, link-local or
+  malformed connecting address is never treated as the edge;
+* the header appears exactly once and holds one plain IPv4 or IPv6 address (no
+  list, port, brackets, zone or whitespace).
+
+Otherwise, and whenever the header is missing, the app falls back to the
+connecting address, which is today's behaviour. IPv6 clients are still counted per
 /64, and only HMACs of addresses are stored. `CF-Connecting-IP` is the only value
 accepted; anything else, `X-Forwarded-For` and `True-Client-IP` included, stops the
 API at start-up, as does setting `CLIENT_IP_HEADER` together with `TRUSTED_PROXIES`.
@@ -136,12 +142,20 @@ API at start-up, as does setting `CLIENT_IP_HEADER` together with `TRUSTED_PROXI
   behaviour, which Render does not document as a contract**: hence opt-in, and
   verified on the real service before use.
 * Private-network traffic does **not** pass the edge, so it could carry any
-  header. Render's docs say *free* web services cannot *receive* private-network
-  requests ([private network](https://render.com/docs/private-network)), so today
-  every request comes through the edge, and header-less ones (health checks)
-  fall back to the peer.
-* **Reassess this trust model before**: moving the service to a paid plan, adding
-  any other service to the same Render workspace that could call it privately,
+  header, and it also connects from a private address. The private-peer check
+  therefore cannot tell Render's proxy from a private-network caller: such a
+  caller **could spoof `CF-Connecting-IP`** and choose its own throttling
+  address. What prevents this today is the hosting plan, not the code: Render's
+  docs say *free* web services cannot *receive* private-network requests
+  ([private network](https://render.com/docs/private-network)), so every request
+  comes through the edge, and header-less ones (health checks) fall back to the
+  connecting address. The private-peer check protects against a different
+  mistake: an app reachable straight from the internet, where every peer is
+  public and the header is ignored.
+* **Reassess this trust model before**: moving the service to a paid plan (or
+  any plan that can receive private-network requests), allowing private-network
+  callers, adding any other service to the same Render workspace that could call
+  it privately,
   putting another proxy or CDN in front of it, or moving off Render. If in doubt,
   unset `CLIENT_IP_HEADER`.
 * Never set `CLIENT_IP_HEADER` where requests can reach the app without passing

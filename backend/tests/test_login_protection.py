@@ -483,7 +483,8 @@ def test_client_ip_header_is_off_by_default() -> None:
         ([(CF, "198.51.100.7")], "198.51.100.7"),
         ([(CF, "2001:db8::7")], "2001:db8::7"),
         ([(CF, "2001:DB8:0:0::7")], "2001:db8::7"),  # canonical form
-        ([(CF, "::ffff:198.51.100.7")], "198.51.100.7"),  # IPv4-mapped: the IPv4 client
+        # IPv4-mapped: canonical here; _ip_key counts it as 198.51.100.7 (tested below).
+        ([(CF, "::ffff:198.51.100.7")], "::ffff:198.51.100.7"),
         # Repeated header, even with the same value: not believed.
         ([(CF, "198.51.100.7"), (CF, "198.51.100.7")], EDGE_PEER),
         ([(CF, "198.51.100.7"), (CF, "203.0.113.9")], EDGE_PEER),
@@ -518,10 +519,146 @@ def test_edge_header_resolution(headers: list[tuple[str, str]], expected: str) -
     assert throttle.resolve_client_ip(request, edge_settings()) == expected
 
 
-def test_edge_header_without_a_peer_falls_back_to_an_empty_address() -> None:
+def test_edge_header_without_a_peer_is_not_believed() -> None:
     assert throttle.resolve_client_ip(raw_request(None, []), edge_settings()) == ""
     request = raw_request(None, [(CF, "198.51.100.7")])
-    assert throttle.resolve_client_ip(request, edge_settings()) == "198.51.100.7"
+    assert throttle.resolve_client_ip(request, edge_settings()) == ""
+
+
+@pytest.mark.parametrize(
+    ("peer", "eligible"),
+    [
+        ("10.231.27.132", True),  # RFC 1918, as Render's proxy appears
+        ("10.0.0.0", True),
+        ("172.16.0.1", True),
+        ("172.31.255.254", True),
+        ("192.168.1.10", True),
+        ("fd12:3456:789a::1", True),  # IPv6 unique-local (fc00::/7)
+        ("fc00::1", True),
+        ("::ffff:10.1.2.3", True),  # IPv4-mapped form of a private peer
+        ("172.15.255.255", False),  # just outside 172.16.0.0/12
+        ("172.32.0.1", False),
+        ("100.64.0.1", False),  # carrier-grade NAT: not RFC 1918
+        ("203.0.113.10", False),  # public IPv4
+        ("8.8.8.8", False),
+        ("2001:db8::1", False),  # public IPv6
+        ("2606:4700::1", False),
+        ("::ffff:203.0.113.10", False),
+        ("127.0.0.1", False),  # loopback
+        ("::1", False),
+        ("169.254.1.1", False),  # link-local
+        ("fe80::1", False),
+        ("fd12::1%eth0", False),  # zone id
+        ("", False),  # malformed
+        ("not-an-ip", False),
+        ("10.0.0.256", False),
+        ("10.0.0.1:443", False),
+        ("[fd12::1]", False),
+        (" 10.0.0.1", False),
+        ("0.0.0.0", False),
+        ("::", False),
+    ],
+)
+def test_only_private_peers_may_be_the_edge(peer: str, eligible: bool) -> None:
+    assert throttle.is_edge_peer(peer) is eligible
+    request = raw_request(peer, [(CF, "198.51.100.7")])
+    expected = "198.51.100.7" if eligible else peer
+    assert throttle.resolve_client_ip(request, edge_settings()) == expected
+
+
+async def test_a_forged_edge_header_from_a_public_peer_is_ignored(
+    client_from: ClientFrom, use_settings: SettingsSetter
+) -> None:
+    """An app reachable straight from the internet: the header counts for nothing."""
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=2,
+        login_max_failures_per_account=100,
+    )
+
+    statuses = [
+        await wrong_login(client_from("203.0.113.50", headers={CF: f"192.0.2.{n}"}), n)
+        for n in range(3)
+    ]
+
+    assert statuses == [401, 401, 429]  # every made-up address counted against the peer
+
+
+async def test_a_forged_edge_header_from_loopback_or_link_local_is_ignored(
+    client_from: ClientFrom, use_settings: SettingsSetter, db: AsyncSession
+) -> None:
+    use_settings(client_ip_header="cf-connecting-ip")
+    for peer in ("127.0.0.1", "::1", "169.254.7.7", "fe80::7"):
+        await wrong_login(client_from(peer, headers={CF: "198.51.100.200"}), 1)
+
+    stored = await counters(db)
+    assert counter_key("ip:198.51.100.200") not in stored
+    for key in ("ip:127.0.0.1", "ip:::/64", "ip:169.254.7.7", "ip:fe80::/64"):
+        assert stored[counter_key(key)][1] == 1
+
+
+# --- IPv4-mapped addresses are counted as IPv4 on every path --------------------------
+
+
+@pytest.mark.parametrize(
+    ("ip", "key"),
+    [
+        ("198.51.100.7", "ip:198.51.100.7"),
+        ("::ffff:198.51.100.7", "ip:198.51.100.7"),
+        ("::FFFF:C633:6407", "ip:198.51.100.7"),
+        ("::1", "ip:::/64"),
+        ("2001:db8:0:1::7", "ip:2001:db8:0:1::/64"),
+        ("not-an-ip", "ip:not-an-ip"),
+    ],
+)
+def test_ip_key_maps_ipv4_mapped_addresses_to_ipv4(ip: str, key: str) -> None:
+    assert throttle._ip_key(ip) == key
+
+
+async def test_ipv4_mapped_peer_shares_the_ipv4_bucket_not_the_loopback_one(
+    client_from: ClientFrom, use_settings: SettingsSetter, db: AsyncSession
+) -> None:
+    use_settings(login_max_failures_per_ip=2, login_max_failures_per_account=100)
+
+    assert await wrong_login(client_from("::ffff:198.51.100.7"), 1) == 401
+    assert await wrong_login(client_from("198.51.100.7"), 2) == 401
+    assert await wrong_login(client_from("::ffff:198.51.100.7"), 3) == 429  # one client
+    assert await wrong_login(client_from("::ffff:198.51.100.8"), 4) == 401  # another one
+    assert await wrong_login(client_from("::1"), 5) == 401  # not grouped with them
+
+    stored = await counters(db)
+    assert stored[counter_key("ip:198.51.100.7")][1] == 3
+    assert stored[counter_key("ip:198.51.100.8")][1] == 1
+    assert stored[counter_key("ip:::/64")][1] == 1
+
+
+async def test_ipv4_mapped_forwarded_for_is_counted_as_ipv4(
+    client_from: ClientFrom, use_settings: SettingsSetter, db: AsyncSession
+) -> None:
+    use_settings(trusted_proxies="10.0.0.0/8")
+    proxy = client_from("10.0.0.5", headers={"X-Forwarded-For": "::ffff:198.51.100.9"})
+    await wrong_login(proxy, 1)
+
+    stored = await counters(db)
+    assert stored[counter_key("ip:198.51.100.9")][1] == 1
+    assert counter_key("ip:::/64") not in stored
+
+
+async def test_ipv4_mapped_edge_header_is_counted_as_ipv4(
+    client_from: ClientFrom, use_settings: SettingsSetter, db: AsyncSession
+) -> None:
+    use_settings(
+        client_ip_header="cf-connecting-ip",
+        login_max_failures_per_ip=2,
+        login_max_failures_per_account=100,
+    )
+
+    assert await wrong_login(edge_client(client_from, "::ffff:198.51.100.10"), 1) == 401
+    assert await wrong_login(edge_client(client_from, "198.51.100.10"), 2) == 401
+    assert await wrong_login(edge_client(client_from, "::ffff:198.51.100.10"), 3) == 429
+    stored = await counters(db)
+    assert stored[counter_key("ip:198.51.100.10")][1] == 3
+    assert counter_key("ip:::/64") not in stored
 
 
 @pytest.mark.parametrize(

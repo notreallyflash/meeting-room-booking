@@ -99,16 +99,48 @@ def resolve_client_ip(request: Request, settings: Settings) -> str:
     return client_ip(request, settings.trusted_proxies)
 
 
+# Peers the header may come from: the hosting platform's own proxies, which connect
+# from private addresses (RFC 1918 IPv4, IPv6 unique-local). A public, loopback,
+# link-local or malformed peer is never the edge, so its header is not believed.
+EDGE_PEER_NETWORKS = (
+    ip_network("10.0.0.0/8"),
+    ip_network("172.16.0.0/12"),
+    ip_network("192.168.0.0/16"),
+    ip_network("fc00::/7"),
+)
+
+
+def is_edge_peer(peer: str) -> bool:
+    """True if the connecting address may be the hosting edge's proxy.
+
+    Only a plain private address qualifies. This rejects a deployment reachable
+    straight from the internet; it cannot tell the edge from another private
+    caller (Render's private network), which DEPLOYMENT.md, section 3 covers.
+    """
+    if not peer or "%" in peer:
+        return False
+    try:
+        address = ip_address(peer)
+    except ValueError:
+        return False
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return any(address in network for network in EDGE_PEER_NETWORKS)
+
+
 def edge_header_ip(request: Request, header: str) -> str:
     """The address in `header`, set by the hosting edge; else the connecting peer.
 
-    Believed only when the request carries the header exactly once and its value
-    is one plain IPv4 or IPv6 address: no list, no port, no zone, no whitespace.
-    Anything else (missing, as on health checks and private-network requests;
-    repeated; malformed) falls back to the peer, never to another header.
-    X-Forwarded-For is not read here.
+    Believed only when the peer is a private address (is_edge_peer) and the
+    request carries the header exactly once, holding one plain IPv4 or IPv6
+    address: no list, no port, no zone, no whitespace. Anything else (a public,
+    loopback or malformed peer; a missing header, as on health checks; repeated;
+    malformed) falls back to the peer, never to another header. X-Forwarded-For
+    is not read here.
     """
     peer = request.client.host if request.client else ""
+    if not is_edge_peer(peer):
+        return peer
     values = request.headers.getlist(header)
     if len(values) != 1:
         return peer
@@ -119,9 +151,7 @@ def edge_header_ip(request: Request, header: str) -> str:
         address = ip_address(value)
     except ValueError:
         return peer
-    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped  # one IPv4 client, one counter, however written
-    return str(address)
+    return str(address)  # canonical form; _ip_key maps ::ffff:a.b.c.d to IPv4
 
 
 def client_ip(request: Request, trusted_proxies: TrustedProxies) -> str:
@@ -168,6 +198,10 @@ def _ip_key(ip: str) -> str:
         address = ip_address(ip)
     except ValueError:
         return f"ip:{ip}"
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        # ::ffff:a.b.c.d is an IPv4 client, whichever path reported it: count it as
+        # that IPv4 address, not in ::/64 with every other mapped address and ::1.
+        address = address.ipv4_mapped
     if address.version == 6:
         # One host usually controls a whole /64, so count the block, not the address.
         return f"ip:{ip_network(f'{address}/64', strict=False)}"
