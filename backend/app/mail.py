@@ -20,6 +20,7 @@ import asyncio
 import html
 import http.client
 import json
+import logging
 import re
 import smtplib
 import ssl
@@ -38,6 +39,18 @@ BREVO_HOST = "api.brevo.com"
 BREVO_SEND_PATH = "/v3/smtp/email"
 # Longest part of an error reply kept for the log (it is sanitised again before logging).
 BREVO_REPLY_MAX_BYTES = 4096
+
+# Through uvicorn's logger, like the start-up summary in main.py: under uvicorn only
+# its loggers have a handler, so an INFO line on any other logger would never appear.
+logger = logging.getLogger("uvicorn.error")
+
+# Brevo's messageId is "<...@smtp-relay.mailin.fr>": printable ASCII without spaces or
+# angle brackets inside (the class is ! to ; then = then ? to ~). Anything else is not
+# logged. It names the message, never the recipient.
+_MESSAGE_ID = re.compile(r"<[!-;=?-~]{1,250}>")
+# Brevo's error codes ("invalid_parameter", "unauthorized", "api-key not found" ...).
+# Anything else is not kept as a code; it stays only in the (sanitised) reason.
+_ERROR_CODE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,63}")
 
 
 # http(s) links in a plain-text body. Whitespace, quotes and angle brackets end a link.
@@ -83,12 +96,47 @@ class Mailer(Protocol):
 
 
 class MailApiError(Exception):
-    """The email API refused the message. `reason` is the raw reply: sanitise before logging."""
+    """The email API refused the message.
 
-    def __init__(self, status: int, reason: str) -> None:
+    `reason` is its message (or the raw reply): sanitise before logging. `code` is its
+    error code, only if it looks like one (letters, digits, spaces, _ and -), else None.
+    """
+
+    def __init__(self, status: int, reason: str, code: str | None = None) -> None:
         super().__init__(f"Email API answered {status}")
         self.status = status
         self.reason = reason
+        self.code = code
+
+
+def _json_object(reply: bytes) -> dict[str, object]:
+    """The reply as a JSON object, or {} if it is not one."""
+    try:
+        body = json.loads(reply.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def brevo_refusal(status: int, reply: bytes) -> MailApiError:
+    """Brevo's error reply {"code": ..., "message": ...} as a MailApiError.
+
+    A reply that is not in that shape is kept whole as the reason (still unlogged here).
+    """
+    body = _json_object(reply)
+    code, message = body.get("code"), body.get("message")
+    reason = message if isinstance(message, str) else reply.decode("utf-8", errors="replace")
+    if not (isinstance(code, str) and _ERROR_CODE.fullmatch(code)):
+        code = None
+    return MailApiError(status, reason, code)
+
+
+def brevo_message_id(reply: bytes) -> str | None:
+    """Brevo's messageId from an acceptance reply, only if it has the expected form."""
+    message_id = _json_object(reply).get("messageId")
+    if isinstance(message_id, str) and _MESSAGE_ID.fullmatch(message_id):
+        return message_id
+    return None
 
 
 class SmtpMailer:
@@ -185,7 +233,14 @@ class BrevoMailer:
         finally:
             connection.close()
         if not 200 <= response.status < 300:
-            raise MailApiError(response.status, reply.decode("utf-8", errors="replace"))
+            raise brevo_refusal(response.status, reply)
+        # One line per accepted message, to match against Brevo's own logs. Only the
+        # status and Brevo's messageId: never the recipient, the content or the key.
+        logger.info(
+            "Brevo accepted an email (status=%s messageId=%s)",
+            response.status,
+            brevo_message_id(reply) or "unavailable",
+        )
 
 
 def get_mailer(settings: AppSettings) -> Mailer:

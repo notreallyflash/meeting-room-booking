@@ -47,6 +47,8 @@ MAX_LOGIN_RATE_WINDOW_SECONDS = 86_400
 CLIENT_IP_HEADERS = frozenset({"cf-connecting-ip"})
 # A verification link is a credential in an inbox; it should not live for days.
 MAX_REGISTRATION_LINK_MINUTES = 24 * 60
+# Brevo refuses a sender name longer than this (its API reference: sender.name).
+BREVO_SENDER_NAME_MAX_LENGTH = 70
 
 
 # An optional setting that, when given, is trimmed and must not be empty.
@@ -491,6 +493,19 @@ class Settings(BaseSettings):
             raise ValueError(
                 "set CLIENT_IP_HEADER or TRUSTED_PROXIES, not both (DEPLOYMENT.md, section 3)"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _brevo_sender_name_fits(self) -> Self:
+        # Brevo answers 400 to every message whose sender name is too long, so refuse to
+        # start instead. The sender itself is never echoed. SMTP has no such limit.
+        if self.mail_provider == "brevo" and self.mail_from is not None:
+            name, _address = parseaddr(self.mail_from)
+            if len(name) > BREVO_SENDER_NAME_MAX_LENGTH:
+                raise ValueError(
+                    "MAIL_FROM's display name must be at most "
+                    f"{BREVO_SENDER_NAME_MAX_LENGTH} characters with MAIL_PROVIDER=brevo"
+                )
         return self
 
     @model_validator(mode="after")

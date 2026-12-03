@@ -4,6 +4,7 @@ No real email is sent and no network is used: http.client.HTTPSConnection is
 replaced by a recording fake.
 """
 
+import http.client
 import json
 import logging
 import re
@@ -18,7 +19,16 @@ from pydantic import ValidationError
 
 from app import mail, main
 from app.api.registration import REQUESTED
-from app.mail import BrevoMailer, MailApiError, SmtpMailer, get_mailer, text_to_html
+from app.config import BREVO_SENDER_NAME_MAX_LENGTH
+from app.mail import (
+    BrevoMailer,
+    MailApiError,
+    SmtpMailer,
+    brevo_message_id,
+    brevo_refusal,
+    get_mailer,
+    text_to_html,
+)
 from app.main import app
 from tests.conftest import EmployeeFactory, SettingsSetter, make_settings
 from tests.test_registration import BASE_URL, COMPLETE, REGISTER, REGISTRATION
@@ -45,6 +55,12 @@ class FakeConnection:
 
     instances: list["FakeConnection"] = []
     reply = FakeResponse(201, b'{"messageId":"<1@smtp-relay.mailin.fr>"}')
+    # Raised by request() or getresponse() to stand for a network failure or timeout.
+    failure: BaseException | None = None
+    fail_at = "request"
+    # Every attempt to use SMTP. It must stay empty with MAIL_PROVIDER=brevo; the
+    # AssertionError alone would be swallowed by the background task's error handling.
+    smtp_calls: list[object] = []
 
     def __init__(self, host: str, timeout: float, context: ssl.SSLContext) -> None:
         self.host, self.timeout, self.context = host, timeout, context
@@ -54,8 +70,12 @@ class FakeConnection:
 
     def request(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> None:
         self.requests.append({"method": method, "path": path, "body": body, "headers": headers})
+        if FakeConnection.failure is not None and FakeConnection.fail_at == "request":
+            raise FakeConnection.failure
 
     def getresponse(self) -> FakeResponse:
+        if FakeConnection.failure is not None and FakeConnection.fail_at == "getresponse":
+            raise FakeConnection.failure
         return FakeConnection.reply
 
     def close(self) -> None:
@@ -66,9 +86,13 @@ class FakeConnection:
 def brevo_http(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[FakeConnection]]:
     FakeConnection.instances = []
     FakeConnection.reply = FakeResponse(201, b'{"messageId":"<1@smtp-relay.mailin.fr>"}')
+    FakeConnection.failure = None
+    FakeConnection.fail_at = "request"
+    FakeConnection.smtp_calls = []
     monkeypatch.setattr(mail.http.client, "HTTPSConnection", FakeConnection)
 
-    def no_smtp(*_args: object, **_kwargs: object) -> None:
+    def no_smtp(*args: object, **_kwargs: object) -> None:
+        FakeConnection.smtp_calls.append(args)
         raise AssertionError("SMTP must never be used when MAIL_PROVIDER=brevo")
 
     monkeypatch.setattr(smtplib, "SMTP", no_smtp)
@@ -361,3 +385,230 @@ async def test_a_brevo_refusal_is_logged_without_secrets_and_not_retried_by_smtp
     assert "MailApiError 401" in logged and "Key not found" in logged
     for secret in (API_KEY, "sara@example.com", "/register/complete", "settings/keys"):
         assert secret not in logged, secret
+
+
+# --- Sender name length (Brevo: sender.name at most 70 characters) ----------------------
+
+
+def test_a_sender_name_longer_than_brevo_allows_is_refused_without_echoing_it() -> None:
+    name = "N" * (BREVO_SENDER_NAME_MAX_LENGTH + 1)
+    sender = f"{name} <sender@example.test>"
+    with pytest.raises(ValidationError) as error:
+        make_settings(**{**BREVO, "mail_from": sender})
+    message = str(error.value)
+    assert "MAIL_FROM" in message and "70" in message
+    assert name not in message and "sender@example.test" not in message
+
+
+async def test_a_sender_name_of_exactly_70_characters_is_accepted_and_sent_whole(
+    brevo_http: type[FakeConnection],
+) -> None:
+    name = "Meeting Room Booking " + "x" * (BREVO_SENDER_NAME_MAX_LENGTH - 21)
+    assert len(name) == BREVO_SENDER_NAME_MAX_LENGTH
+    settings = make_settings(**{**BREVO, "mail_from": f"{name} <sender@example.test>"})
+    await BrevoMailer(settings).send("sara@example.com", "s", "b")
+    sent = json.loads(brevo_http.instances[0].requests[0]["body"])
+    assert sent["sender"] == {"name": name, "email": "sender@example.test"}
+
+
+def test_the_sender_name_limit_applies_only_to_brevo() -> None:
+    long_name = "N" * (BREVO_SENDER_NAME_MAX_LENGTH + 1)
+    settings = make_settings(**{**REGISTRATION, "mail_from": f"{long_name} <s@example.test>"})
+    assert settings.mail_provider == "smtp"
+
+
+# --- Acceptance is logged: status and messageId only --------------------------------------
+
+
+async def test_an_accepted_message_is_logged_with_status_and_message_id_only(
+    client: AsyncClient,
+    use_settings: SettingsSetter,
+    brevo_http: type[FakeConnection],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    use_settings(**BREVO)
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        response = await client.post(
+            REGISTER, json={"full_name": "Sara Test", "email": "sara@example.com"}
+        )
+
+    assert response.status_code == 202
+    accepted = [r.getMessage() for r in caplog.records if "Brevo accepted" in r.getMessage()]
+    assert accepted == ["Brevo accepted an email (status=201 messageId=<1@smtp-relay.mailin.fr>)"]
+    text = json.loads(brevo_http.instances[0].requests[0]["body"])["textContent"]
+    token = re.search(r"#(\S+)", text)
+    assert token is not None
+    for secret in (API_KEY, "sara@example.com", "Sara Test", "/register/complete", token[1]):
+        assert secret not in caplog.text, secret
+    assert "could not be sent" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "reply"),
+    [
+        (202, b""),  # scheduled: no body promised
+        (201, b"not json"),
+        (201, b'{"messageId": 7}'),
+        (201, b'{"messageId": "sara@example.com"}'),  # not in <...> form
+        (201, b'{"messageId": "<a b@c>"}'),  # a space
+        (201, b'{"messageId": "<a@b>\\n<injected@line>"}'),  # a line break
+    ],
+)
+async def test_an_acceptance_without_a_usable_message_id_logs_unavailable(
+    brevo_http: type[FakeConnection],
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    reply: bytes,
+) -> None:
+    brevo_http.reply = FakeResponse(status, reply)
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        await BrevoMailer(make_settings(**BREVO)).send("sara@example.com", "s", "b")
+    assert f"Brevo accepted an email (status={status} messageId=unavailable)" in caplog.text
+    assert "sara@example.com" not in caplog.text and "injected" not in caplog.text
+
+
+def test_message_ids_are_kept_only_in_their_expected_form() -> None:
+    assert brevo_message_id(b'{"messageId":"<2026.1@smtp-relay.mailin.fr>"}') == (
+        "<2026.1@smtp-relay.mailin.fr>"
+    )
+    assert brevo_message_id(b'{"messageId":"<' + b"a" * 251 + b'>"}') is None
+    assert brevo_message_id(b'["<1@x>"]') is None
+    assert brevo_message_id(b"\xff") is None
+
+
+# --- Refusals: Brevo's code logged on its own, nothing secret, no retry ---------------------
+
+
+async def test_a_realistic_invalid_parameter_reply_logs_its_code_and_message(
+    client: AsyncClient,
+    use_settings: SettingsSetter,
+    brevo_http: type[FakeConnection],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    use_settings(**BREVO)
+    brevo_http.reply = FakeResponse(
+        400, b'{"code":"invalid_parameter","message":"Invalid sender email"}'
+    )
+    with caplog.at_level(logging.INFO):
+        response = await client.post(
+            REGISTER, json={"full_name": "Sara Test", "email": "sara@example.com"}
+        )
+
+    assert (response.status_code, response.json()) == (202, {"detail": REQUESTED})
+    assert (
+        "Registration email could not be sent "
+        "(MailApiError 400 code=invalid_parameter: Invalid sender email)"
+    ) in caplog.text
+    assert "Brevo accepted" not in caplog.text
+    assert len(brevo_http.instances) == 1 and len(brevo_http.instances[0].requests) == 1
+    assert brevo_http.smtp_calls == []
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 429, 500, 503])
+async def test_a_refusal_leaks_nothing_and_is_neither_retried_nor_sent_by_smtp(
+    client: AsyncClient,
+    use_settings: SettingsSetter,
+    brevo_http: type[FakeConnection],
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    use_settings(**{**BREVO, "mail_reply_to": "replies@example.test"})
+    brevo_http.reply = FakeResponse(
+        status,
+        json.dumps(
+            {
+                "code": "unauthorized",
+                "message": f"Key {API_KEY} refused for sara@example.com from 203.0.113.9, "
+                "see https://app.brevo.com/security/authorised_ips?key=abc",
+            }
+        ).encode(),
+    )
+    with caplog.at_level(logging.DEBUG):
+        response = await client.post(
+            REGISTER, json={"full_name": "Sara Test", "email": "sara@example.com"}
+        )
+
+    assert (response.status_code, response.json()) == (202, {"detail": REQUESTED})
+    assert f"MailApiError {status} code=unauthorized:" in caplog.text
+    for secret in (API_KEY, "sara@example.com", "replies@example.test", "authorised_ips"):
+        assert secret not in caplog.text, secret
+    assert len(brevo_http.instances) == 1 and len(brevo_http.instances[0].requests) == 1
+    assert brevo_http.instances[0].closed
+    assert brevo_http.smtp_calls == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "reason"),
+    [
+        (
+            b'{"code":"missing_parameter","message":"to is missing"}',
+            "missing_parameter",
+            "to is missing",
+        ),
+        (b'{"code":"api-key not found","message":"m"}', "api-key not found", "m"),
+        (b'{"code":"<b>x</b>","message":"m"}', None, "m"),  # not code-shaped
+        (b'{"code":7,"message":"m"}', None, "m"),
+        (b'{"code":"","message":"m"}', None, "m"),
+        (b"<html>Bad gateway</html>", None, "<html>Bad gateway</html>"),  # not JSON
+        (b'{"message":["not","text"]}', None, '{"message":["not","text"]}'),
+    ],
+)
+def test_brevo_refusals_are_split_into_code_and_reason(
+    reply: bytes, code: str | None, reason: str
+) -> None:
+    error = brevo_refusal(400, reply)
+    assert (error.status, error.code, error.reason) == (400, code, reason)
+
+
+async def test_a_code_shaped_like_a_secret_is_redacted_in_the_log(
+    client: AsyncClient,
+    use_settings: SettingsSetter,
+    brevo_http: type[FakeConnection],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    use_settings(**BREVO)
+    brevo_http.reply = FakeResponse(401, json.dumps({"code": API_KEY, "message": "m"}).encode())
+    with caplog.at_level(logging.WARNING, logger="app.api.registration"):
+        await client.post(REGISTER, json={"full_name": "Sara Test", "email": "sara@example.com"})
+    assert "MailApiError 401 code=[redacted]: m" in caplog.text
+    assert API_KEY not in caplog.text
+
+
+# --- Network failures and timeouts: kind of error only, one attempt, no fallback ----------
+
+
+@pytest.mark.parametrize("fail_at", ["request", "getresponse"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError("timed out talking to api.brevo.com for sara@example.com"),
+        ConnectionRefusedError("refused: xkeysib-not-a-real-key-0123456789"),
+        ssl.SSLCertVerificationError("certificate verify failed for sara@example.com"),
+        http.client.RemoteDisconnected("closed while sending to sara@example.com"),
+        OSError("network unreachable for sara@example.com"),
+    ],
+    ids=lambda failure: type(failure).__name__,
+)
+async def test_a_network_failure_or_timeout_logs_only_its_kind_and_is_not_retried(
+    client: AsyncClient,
+    use_settings: SettingsSetter,
+    brevo_http: type[FakeConnection],
+    caplog: pytest.LogCaptureFixture,
+    failure: BaseException,
+    fail_at: str,
+) -> None:
+    use_settings(**BREVO)
+    brevo_http.failure, brevo_http.fail_at = failure, fail_at
+    with caplog.at_level(logging.INFO):
+        response = await client.post(
+            REGISTER, json={"full_name": "Sara Test", "email": "sara@example.com"}
+        )
+
+    assert (response.status_code, response.json()) == (202, {"detail": REQUESTED})
+    assert f"Registration email could not be sent ({type(failure).__name__})" in caplog.text
+    for secret in (API_KEY, "sara@example.com", "api.brevo.com", "/register/complete"):
+        assert secret not in caplog.text, secret
+    assert "Brevo accepted" not in caplog.text
+    (connection,) = brevo_http.instances  # one connection, one request: no retry
+    assert len(connection.requests) == 1 and connection.closed
+    assert brevo_http.smtp_calls == []  # no fallback to SMTP

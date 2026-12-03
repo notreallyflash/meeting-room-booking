@@ -126,16 +126,19 @@ async def _send(mailer: Mailer, to: str, subject: str, body: str) -> None:
     """Runs after the response. A failure is logged without the address or the message.
 
     For a refusal by the mail server, its reply code and a cleaned-up reason are logged
-    (see smtp_reason); for anything else, only the kind of error, as its text could
-    contain anything.
+    (see smtp_reason), and for the email API also its error code; for anything else
+    (network errors and timeouts included), only the kind of error, as its text could
+    contain anything. Nothing is retried, and there is no fallback to another provider.
     """
     try:
         await mailer.send(to, subject, body)
     except MailApiError as exc:  # the HTTPS email API (Brevo) refused the message
+        # Brevo's error code on its own (e.g. invalid_parameter), then its cleaned message.
         logger.warning(
-            "Registration email could not be sent (%s %s: %s)",
+            "Registration email could not be sent (%s %s code=%s: %s)",
             type(exc).__name__,
             exc.status,
+            smtp_reason(exc.code) if exc.code else "unknown",
             smtp_reason(exc.reason),
         )
     except smtplib.SMTPResponseException as exc:  # includes SMTPDataError
