@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Icon } from './Icon'
 
 interface DialogProps {
@@ -19,7 +19,10 @@ export function Dialog({ title, onClose, children, size = 'md' }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
 
-  useEffect(() => {
+  // A layout effect, so the cleanup closes the dialog while it is still in the page:
+  // only then does the browser return focus to the element that opened it. (A passive
+  // effect's cleanup runs after React has removed the dialog, leaving focus on <body>.)
+  useLayoutEffect(() => {
     const dialog = ref.current
     if (!dialog) return
     if (!dialog.open) dialog.showModal()
@@ -61,7 +64,7 @@ export function Dialog({ title, onClose, children, size = 'md' }: DialogProps) {
             // 44x44 at every width. The negative margins keep the icon exactly where it was
             // and the header no taller (40px tall on phones, 32px from 640px), so only the
             // touch area grows, into the dialog's padding.
-            className="-my-0.5 -mr-2.5 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted hover:bg-booked hover:text-ink sm:-my-1.5 sm:-mr-3.5"
+            className="-my-0.5 -mr-2.5 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas-deep hover:text-ink sm:-my-1.5 sm:-mr-3.5"
           >
             <Icon name="close" size={18} />
           </button>

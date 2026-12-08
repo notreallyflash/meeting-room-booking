@@ -49,7 +49,7 @@ test('the schedule also waits out a server that is starting', async () => {
   renderApp('/')
 
   expect(
-    await screen.findByRole('heading', { name: 'Timeline' }, { timeout: 6_000 }),
+    await screen.findByRole('region', { name: 'Room calendar' }, { timeout: 6_000 }),
   ).toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(api.callsTo('GET', '/availability').length).toBeGreaterThanOrEqual(2)
@@ -113,7 +113,7 @@ test('cancelling on My Bookings frees the slot on the schedule without a reload'
   api.addBooking({ title: 'Team sync', start_at: at(TODAY, '13:00'), end_at: at(TODAY, '14:00') })
   const { user } = renderApp('/')
   expect(await screen.findByRole('button', { name: /Team sync/ })).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Book from 13:00' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Book HQ Meeting Room from 13:00, Sunday 6 December 2026' })).not.toBeInTheDocument()
 
   await user.click(screen.getAllByRole('link', { name: 'My Bookings' })[0])
   await user.click(await screen.findByRole('button', { name: /Team sync/ }))
@@ -124,7 +124,7 @@ test('cancelling on My Bookings frees the slot on the schedule without a reload'
 
   await user.click(screen.getAllByRole('link', { name: 'Room Schedule' })[0])
 
-  expect(await screen.findByRole('button', { name: 'Book from 13:00' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Book HQ Meeting Room from 13:00, Sunday 6 December 2026' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument()
 })
 

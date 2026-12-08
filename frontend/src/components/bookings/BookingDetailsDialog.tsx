@@ -1,6 +1,8 @@
 import { useId, useState, type ReactNode } from 'react'
 import { useBooking, useCancelBooking } from '../../api/bookings'
 import { errorMessage } from '../../api/client'
+import { useRooms } from '../../api/rooms'
+import { peopleLabel, roomNameFor } from '../../lib/rooms'
 import {
   formatDay,
   formatDuration,
@@ -36,6 +38,7 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
   const [confirming, setConfirming] = useState(false)
   const confirmId = useId()
   const cancel = useCancelBooking()
+  const rooms = useRooms()
 
   // The owner can load the full record (description, current status). For
   // someone else's booking the server shares only what the schedule shows.
@@ -44,6 +47,8 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
   const description = full.data ? full.data.description : booking.description
   const startAt = full.data?.start_at ?? booking.start_at
   const endAt = full.data?.end_at ?? booking.end_at
+  const roomName = roomNameFor(rooms.data, full.data?.room_id ?? booking.room_id)
+  const attendees = full.data ? full.data.attendee_count : booking.attendee_count
 
   const ended = Date.parse(endAt) <= now
   const cancellable = booking.is_mine && canCancel(status, endAt, now)
@@ -59,10 +64,13 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
           {endsNextDay && ' (next day)'}
           <span className="text-muted"> · {formatDuration(minutesBetween(startAt, endAt))}</span>
         </Row>
+        {roomName && <Row label="Room">{roomName}</Row>}
         <Row label="Booked by">
           {booking.booked_by}
           {booking.is_mine && <span className="text-muted"> (you)</span>}
         </Row>
+        {/* Only the owner's own record has it; left out when it was not given. */}
+        {typeof attendees === 'number' && <Row label="Attendees">{peopleLabel(attendees)}</Row>}
         <Row label="Status">
           <StatusBadge status={status} ended={ended} inProgress={Date.parse(startAt) <= now} />
         </Row>

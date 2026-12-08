@@ -47,14 +47,37 @@ export interface Booking {
   status: BookingStatus
   created_at: string
   updated_at: string
+  room_id: string
+  /** null when unknown, as for every booking made without one. */
+  attendee_count: number | null
 }
 
-/** backend/app/api/bookings.py: BookingCreate. The server sets the employee. */
+/**
+ * backend/app/api/bookings.py: BookingCreate. The server sets the employee.
+ * attendee_count is checked against the room's capacity, so it must never be
+ * sent for a room whose capacity is unknown (null): the server refuses it.
+ */
 export interface BookingCreate {
   title: string
   description?: string | null
   start_at: string
   end_at: string
+  room_id: string
+  attendee_count?: number
+}
+
+/**
+ * backend/app/rooms.py: RoomRead. GET /rooms lists active rooms only, by name.
+ * capacity is null while it is unknown (the HQ room, until an admin sets it).
+ */
+export interface Room {
+  id: string
+  name: string
+  capacity: number | null
+  description: string | null
+  /** Typed as string: a code added to the server later must not break the page. */
+  amenities: string[]
+  is_active: boolean
 }
 
 export type BookingScope = 'upcoming' | 'past'

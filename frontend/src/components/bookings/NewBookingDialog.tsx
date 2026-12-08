@@ -2,7 +2,9 @@ import { useState, type FormEvent } from 'react'
 import { useAvailability } from '../../api/availability'
 import { useCreateBooking } from '../../api/bookings'
 import { ApiError, errorMessage } from '../../api/client'
-import type { Booking } from '../../api/types'
+import { useRooms } from '../../api/rooms'
+import type { Booking, BookingCreate, Room } from '../../api/types'
+import { capacityLabel } from '../../lib/rooms'
 import { bookableRanges, defaultEnd, endOptions, startOptions } from '../../lib/schedule'
 import {
   formatDay,
@@ -23,10 +25,18 @@ import { SelectField, TextAreaField, TextField } from '../ui/Field'
 
 const TITLE_MAX = 200 // matches the backend limits
 const DESCRIPTION_MAX = 2000
+/** backend/app/api/bookings.py: the 409 for a deactivated room, as opposed to a time conflict. */
+const ROOM_NOT_BOOKABLE = 'This room is not available for booking.'
+
+/** 'Boardroom (up to 10 people)'; just the name while the capacity is unknown. */
+function roomOption(room: Room): string {
+  const capacity = capacityLabel(room)
+  return capacity ? `${room.name} (${capacity.toLowerCase()})` : room.name
+}
 
 interface NewBookingDialogProps {
-  /** The room's name from the schedule, for the title; read from the day's data otherwise. */
-  roomName?: string
+  /** The room shown on the schedule, preselected; the first room otherwise. */
+  initialRoomId?: string
   initialDay: string
   /** Preselected start, as epoch milliseconds (from clicking a free slot). */
   initialStart?: number
@@ -38,17 +48,21 @@ interface FormErrors {
   title?: string
   description?: string
   time?: string
+  attendees?: string
 }
 
 /**
  * The booker is always the signed-in employee: the form has no "who" field and
  * the server ignores the client on that point.
  *
- * Start and end are chosen from lists built from the day's free time, so an
- * overlapping, backwards, past or off-grid selection cannot be made.
+ * Start and end are chosen from lists built from the chosen room's free time
+ * that day, so an overlapping, backwards, past or off-grid selection cannot be made.
+ *
+ * The attendee count is optional, and offered only for a room with a known
+ * capacity: the server refuses any count for a room whose capacity is unknown.
  */
 export function NewBookingDialog({
-  roomName,
+  initialRoomId,
   initialDay,
   initialStart,
   onClose,
@@ -56,16 +70,26 @@ export function NewBookingDialog({
 }: NewBookingDialogProps) {
   const now = useNow()
   const create = useCreateBooking()
+  const rooms = useRooms()
 
+  const [roomChoice, setRoomChoice] = useState(initialRoomId)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [day, setDay] = useState(initialDay)
   const [startChoice, setStartChoice] = useState<number | null>(initialStart ?? null)
   const [endChoice, setEndChoice] = useState<number | null>(null)
+  const [attendees, setAttendees] = useState('')
   const [errors, setErrors] = useState<FormErrors>({})
+  /** The name of the room the last request was for, for its error message. */
+  const [requestedRoom, setRequestedRoom] = useState('')
+
+  // A room that has left the list (deactivated meanwhile) falls back to the first one.
+  const roomList = rooms.data ?? []
+  const room = roomList.find((item) => item.id === roomChoice) ?? roomList[0]
+  const capacity = room?.capacity ?? null
 
   const dayIsValid = isValidDay(day)
-  const availability = useAvailability(dayIsValid ? day : initialDay)
+  const availability = useAvailability(dayIsValid ? day : initialDay, room?.id)
   const data = dayIsValid ? availability.data : undefined
   const slot = data?.slot_minutes ?? 30
 
@@ -77,7 +101,8 @@ export function NewBookingDialog({
   const end = endChoice !== null && ends.includes(endChoice) ? endChoice : defaultEnd(ends, start ?? 0)
 
   let unavailable: string | null = null
-  if (!dayIsValid) unavailable = 'Choose a valid date.'
+  if (rooms.data && !room) unavailable = 'No rooms are available to book.'
+  else if (!dayIsValid) unavailable = 'Choose a valid date.'
   else if (day < today()) unavailable = 'This date has passed. Choose today or a later date.'
   else if (data && !data.is_working_day) unavailable = "The room can't be booked on this day."
   else if (data && starts.length === 0) unavailable = 'No time is available on this date.'
@@ -96,26 +121,42 @@ export function NewBookingDialog({
     if (!unavailable && (start === null || end === null)) {
       found.time = 'Choose a start and end time.'
     }
+    // Only for a room with a known capacity; anything typed for another room is ignored.
+    const count = capacity === null ? '' : attendees.trim()
+    if (capacity !== null && count) {
+      if (!/^\d+$/.test(count) || Number(count) < 1) {
+        found.attendees = 'Enter a whole number of people, or leave it empty.'
+      } else if (Number(count) > capacity) {
+        found.attendees = `${room!.name} holds at most ${capacity} people.`
+      }
+    }
     setErrors(found)
-    if (unavailable || Object.keys(found).length > 0 || start === null || end === null) return
+    if (unavailable || !room || Object.keys(found).length > 0 || start === null || end === null) return
 
-    create.mutate(
-      {
-        title: cleanTitle,
-        description: description.trim() || null,
-        start_at: toApiInstant(start),
-        end_at: toApiInstant(end),
-      },
-      { onSuccess: onBooked },
-    )
+    const request: BookingCreate = {
+      title: cleanTitle,
+      description: description.trim() || null,
+      start_at: toApiInstant(start),
+      end_at: toApiInstant(end),
+      room_id: room.id,
+    }
+    if (count) request.attendee_count = Number(count)
+    setRequestedRoom(room.name)
+    create.mutate(request, { onSuccess: onBooked })
   }
 
   let failure: string | null = null
   if (create.isError) {
-    failure =
-      create.error instanceof ApiError && create.error.kind === 'conflict'
-        ? 'That time has just been booked by someone else. The available times have been updated, so please choose another.'
-        : errorMessage(create.error)
+    const error = create.error
+    if (error instanceof ApiError && error.kind === 'conflict') {
+      failure =
+        error.message === ROOM_NOT_BOOKABLE
+          ? `${requestedRoom} is no longer available for booking. Please choose another room.`
+          : `That time has just been booked by someone else. The available times in ${requestedRoom} have been updated, so please choose another.`
+    } else {
+      // Capacity and other rules are explained in the server's own words.
+      failure = errorMessage(error)
+    }
   }
 
   const endLabel = (at: number) => {
@@ -124,7 +165,7 @@ export function NewBookingDialog({
   }
 
   return (
-    <Dialog title={`Book ${roomName ?? data?.room_name ?? 'the room'}`} onClose={onClose} size="lg">
+    <Dialog title={`Book ${room?.name ?? 'a room'}`} onClose={onClose} size="lg">
       <form onSubmit={submit} noValidate className="space-y-4">
         {failure && <Alert tone="error">{failure}</Alert>}
         <TextField
@@ -138,6 +179,25 @@ export function NewBookingDialog({
           onChange={(event) => setTitle(event.target.value)}
           error={errors.title}
         />
+        {/* A choice only when there is one: with a single room, the title names it. */}
+        {room && roomList.length > 1 && (
+          <SelectField
+            label="Room"
+            name="room"
+            value={room.id}
+            onChange={(event) => {
+              setRoomChoice(event.target.value)
+              setErrors((current) => ({ ...current, time: undefined, attendees: undefined }))
+              create.reset() // an earlier conflict was about the other room
+            }}
+          >
+            {roomList.map((item) => (
+              <option key={item.id} value={item.id}>
+                {roomOption(item)}
+              </option>
+            ))}
+          </SelectField>
+        )}
         <TextField
           label="Date"
           type="date"
@@ -151,7 +211,18 @@ export function NewBookingDialog({
           hint={dayIsValid ? formatDay(day) : undefined}
         />
 
-        {availability.isError && dayIsValid ? (
+        {rooms.isError ? (
+          <Alert
+            tone="error"
+            action={
+              <Button size="sm" onClick={() => rooms.refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            {errorMessage(rooms.error)}
+          </Alert>
+        ) : availability.isError && dayIsValid ? (
           <Alert
             tone="error"
             action={
@@ -202,6 +273,27 @@ export function NewBookingDialog({
           </div>
         )}
 
+        {capacity !== null && (
+          <TextField
+            label="Attendees"
+            note="optional"
+            name="attendees"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={capacity}
+            step={1}
+            className="sm:max-w-40"
+            value={attendees}
+            onChange={(event) => {
+              setAttendees(event.target.value)
+              setErrors((current) => ({ ...current, attendees: undefined }))
+            }}
+            error={errors.attendees}
+            hint={`${room!.name} holds up to ${capacity} people.`}
+          />
+        )}
+
         <TextAreaField
           label="Description"
           note="optional"
@@ -222,7 +314,7 @@ export function NewBookingDialog({
           <Button
             type="submit"
             variant="primary"
-            disabled={create.isPending || !!unavailable}
+            disabled={create.isPending || !!unavailable || !room}
             className="w-full sm:w-auto"
           >
             {create.isPending ? 'Booking…' : 'Book room'}

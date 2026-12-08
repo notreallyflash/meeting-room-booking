@@ -236,6 +236,7 @@ test('after an expired session, signing in returns to the same page', async () =
   const api = createFakeApi()
   const { user } = renderApp('/')
   await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await screen.findByRole('list', { name: 'Legend' }) // the day's schedule has loaded
   api.expireSession()
   await user.click(screen.getByRole('button', { name: 'Next day' }))
 

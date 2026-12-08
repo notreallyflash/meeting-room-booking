@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { Brand, BrandMark } from './BrandMark'
+import { Brand, BrandMark, Wordmark } from './BrandMark'
 
 interface AuthLayoutProps {
   title: string
@@ -16,9 +16,10 @@ interface AuthLayoutProps {
 }
 
 /**
- * The signed-out screens. From 1024px: a narrow navy panel with the product mark
- * and name centred in it, beside the form. Smaller screens: a compact navy band
- * above the form. No marketing copy: the form is the content.
+ * The signed-out screens. From 1024px: a narrow terracotta panel with the Atrium
+ * mark, wordmark and descriptor centred in it (reversed, linen on terracotta,
+ * 5.2:1), beside the form. Smaller screens: a compact terracotta band above the
+ * form. No marketing copy: the form is the content.
  */
 export function AuthLayout({ title, subtitle, children, footer, focusTitle = false }: AuthLayoutProps) {
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -29,13 +30,14 @@ export function AuthLayout({ title, subtitle, children, footer, focusTitle = fal
 
   return (
     <main className="min-h-screen lg:grid lg:grid-cols-[26rem_minmax(0,1fr)]">
-      <div className="bg-nav px-6 py-6 sm:px-10 lg:flex lg:items-center lg:justify-center lg:p-12">
+      <div className="bg-accent px-6 py-5 sm:px-10 lg:flex lg:items-center lg:justify-center lg:p-12">
         <span className="lg:hidden">
-          <Brand />
+          <Brand tone="reversed" size={28} />
         </span>
-        <span className="hidden flex-col items-center gap-4 text-center lg:flex">
-          <BrandMark size={56} />
-          <span className="text-lg font-semibold text-white">Meeting Room Booking</span>
+        <span className="hidden flex-col items-center gap-3 text-center text-canvas lg:flex">
+          <BrandMark size={72} />
+          <Wordmark className="text-[2.5rem] leading-none" />
+          <span className="text-sm font-medium">Room scheduling</span>
         </span>
       </div>
 

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AVAILABILITY_KEY } from './availability'
-import { apiRequest } from './client'
+import { ApiError, apiRequest } from './client'
+import { ROOMS_KEY } from './rooms'
 import type { Booking, BookingCreate, BookingScope } from './types'
 
 export const BOOKINGS_KEY = 'bookings'
@@ -34,10 +35,17 @@ function useRefreshBookings() {
 }
 
 export function useCreateBooking() {
+  const queryClient = useQueryClient()
   const refresh = useRefreshBookings()
   return useMutation({
     mutationFn: (booking: BookingCreate) =>
       apiRequest<Booking>('/bookings', { method: 'POST', body: booking }),
+    // A refused room (deactivated or removed: 409 or 422) may mean the room list is out of date.
+    onError: (error) => {
+      if (error instanceof ApiError && (error.status === 409 || error.status === 422)) {
+        void queryClient.invalidateQueries({ queryKey: ROOMS_KEY })
+      }
+    },
     // Also on failure: a conflict means someone else's booking is not on screen yet.
     onSettled: refresh,
   })

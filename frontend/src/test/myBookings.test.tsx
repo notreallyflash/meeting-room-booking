@@ -175,7 +175,7 @@ test('past and cancelled bookings offer no cancel action', async () => {
 test('a booking made on the schedule shows up under My Bookings', async () => {
   createFakeApi()
   const { user } = renderApp('/')
-  await user.click(await screen.findByRole('button', { name: 'Book from 11:00' }))
+  await user.click(await screen.findByRole('button', { name: 'Book HQ Meeting Room from 11:00, Sunday 6 December 2026' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('11:00'))
   await user.type(dialog.getByLabelText('Title'), 'Planning')
@@ -215,6 +215,18 @@ test('bookings are grouped under date headings', async () => {
   const later = screen.getByRole('region', { name: /Tuesday 8 December 2026/ })
   expect(within(later).getByRole('button', { name: /Design review/ })).toBeInTheDocument()
   expect(within(later).queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument()
+})
+
+test('a booking tomorrow is grouped under its date, marked "Tomorrow"', async () => {
+  // The schedule's former "Your next booking" panel said Today/Tomorrow; My Bookings carries it now.
+  const api = createFakeApi()
+  api.addBooking({ title: 'Kick-off', start_at: at('2026-12-07', '10:00'), end_at: at('2026-12-07', '11:00') })
+  renderApp('/bookings')
+  await screen.findByRole('button', { name: /Kick-off/ })
+
+  const tomorrow = screen.getByRole('region', { name: /Monday 7 December 2026/ })
+  expect(within(tomorrow).getByText('Tomorrow')).toBeInTheDocument()
+  expect(within(tomorrow).getByRole('button', { name: /Kick-off/ })).toHaveTextContent('10:00 – 11:00')
 })
 
 test('cancelling is a separate, labelled confirmation step, and the result can be dismissed', async () => {

@@ -12,6 +12,21 @@ export const OFFICE_TIME_ZONE = 'Asia/Kuwait'
 
 const MINUTE = 60_000
 
+/**
+ * The office time zone's UTC offset, for the calendar grid's arithmetic (where midnight and
+ * the whole hours fall). Asia/Kuwait is UTC+03:00 all year: it has had no daylight saving
+ * since 2007. Display and day boundaries elsewhere use Intl with OFFICE_TIME_ZONE; only the
+ * grid uses this fixed offset, and time.test.ts checks that the two agree. If
+ * OFFICE_TIME_ZONE ever becomes a zone with daylight saving, the grid needs per-day offsets.
+ */
+export const OFFICE_UTC_OFFSET = '+03:00'
+export const OFFICE_UTC_OFFSET_MS = 3 * 60 * MINUTE
+
+/** The instant the office day `day` (YYYY-MM-DD) begins: its midnight, as epoch ms. */
+export function officeMidnight(day: string): number {
+  return Date.parse(`${day}T00:00:00${OFFICE_UTC_OFFSET}`)
+}
+
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: OFFICE_TIME_ZONE,
   year: 'numeric',

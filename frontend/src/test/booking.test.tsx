@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
-import { expect, test } from 'vitest'
-import { at, createFakeApi, TODAY, type FakeApi } from './fakeApi'
+import { expect, test, vi } from 'vitest'
+import { at, createFakeApi, HQ_ROOM, TODAY, type FakeApi } from './fakeApi'
 import { renderApp } from './renderApp'
 
 function withTwoBookings(api: FakeApi) {
@@ -15,7 +15,7 @@ function withTwoBookings(api: FakeApi) {
 }
 
 async function openNewBooking(user: UserEvent) {
-  await user.click(await screen.findByRole('button', { name: /Book$/ }))
+  await user.click(await screen.findByRole('button', { name: 'Book a room' }))
   const dialog = await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' })
   await waitFor(() => expect(within(dialog).getByLabelText('Start')).toBeEnabled())
   return within(dialog)
@@ -43,9 +43,12 @@ test('a booking can be made in a few steps and appears on the schedule', async (
 
   expect(await screen.findByRole('status')).toHaveTextContent('Booked: Design review, Sun 6 Dec 2026, 11:00 – 12:30.')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  const block = await screen.findByRole('button', { name: /Design review/ })
+  const block = await screen.findByRole('button', { name: 'Design review, 11:00 to 12:30, your booking. Show details' })
   expect(block).toHaveTextContent('11:00 – 12:30')
-  expect(block).toHaveTextContent('Layla Test (you)')
+  expect(block).toHaveTextContent('Yours')
+  // It is drawn in the room's column, and the slots it covers can no longer be booked.
+  expect(within(screen.getByRole('group', { name: 'HQ Meeting Room' })).getByRole('button', { name: /^Design review/ })).toBe(block)
+  expect(screen.queryByRole('button', { name: 'Book HQ Meeting Room from 11:00, Sunday 6 December 2026' })).not.toBeInTheDocument()
 })
 
 test('the request carries offset-aware times and never an employee', async () => {
@@ -65,6 +68,7 @@ test('the request carries offset-aware times and never an employee', async () =>
     description: null,
     start_at: '2026-12-06T08:00:00.000Z', // 11:00 in Kuwait
     end_at: '2026-12-06T09:00:00.000Z',
+    room_id: HQ_ROOM.id, // always sent; never attendee_count for HQ, whose capacity is unknown
   })
   const sent = request.body as Record<string, string>
   expect(sent.start_at).toMatch(/(Z|[+-]\d{2}:\d{2})$/)
@@ -99,19 +103,30 @@ test('clicking a free slot opens the dialog on that time', async () => {
   withTwoBookings(api)
   const { user } = renderApp('/')
 
-  await user.click(await screen.findByRole('button', { name: 'Book from 15:30' }))
+  await user.click(await screen.findByRole('button', { name: 'Book HQ Meeting Room from 15:30, Sunday 6 December 2026' }))
 
   const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('15:30'))
   expect(dialog.getByLabelText('End')).toHaveDisplayValue('16:30 (1 h)')
 })
 
-test('clicking an available range opens the dialog at its start', async () => {
+test('on a phone, clicking an available time opens the dialog at that time', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 639px)',
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  }))
   const api = createFakeApi()
   withTwoBookings(api)
   const { user } = renderApp('/')
 
-  await user.click(await screen.findByRole('button', { name: '14:00 – 18:00' }))
+  const times = within(await screen.findByRole('list', { name: 'Available times' }))
+  await user.click(times.getByRole('button', { name: 'Book HQ Meeting Room from 14:00' }))
 
   const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('14:00'))
@@ -198,7 +213,7 @@ test('a fully booked date offers no times', async () => {
   api.addBooking({ title: 'All day', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '18:00'), mine: false })
   const { user } = renderApp('/')
 
-  await user.click(await screen.findByRole('button', { name: /Book$/ }))
+  await user.click(await screen.findByRole('button', { name: 'Book a room' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
 
   expect(await dialog.findByText('No time is available on this date.')).toBeInTheDocument()
@@ -382,7 +397,7 @@ test('confirming the cancellation frees the time on the schedule', async () => {
   expect(await screen.findByRole('status')).toHaveTextContent('Cancelled: Team sync, Sun 6 Dec 2026, 13:00 – 14:00.')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   await waitFor(() => expect(screen.queryByRole('button', { name: /Team sync/ })).not.toBeInTheDocument())
-  expect(await screen.findByRole('button', { name: 'Book from 13:00' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Book HQ Meeting Room from 13:00, Sunday 6 December 2026' })).toBeInTheDocument()
   expect(api.state.bookings[1].status).toBe('cancelled') // kept, not deleted
 })
 

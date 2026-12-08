@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#2563eb"/>
-  <g fill="none" stroke="#ffffff" stroke-width="2">
-    <rect x="8" y="8" width="7" height="7" rx="1.5"/>
-    <rect x="17" y="8" width="7" height="7" rx="1.5"/>
-    <rect x="8" y="17" width="7" height="7" rx="1.5"/>
+  <!-- Atrium, Shared Table mark (option A) in linen on a terracotta tile, at 0.8 scale -->
+  <rect width="32" height="32" rx="7" fill="#9c4f38"/>
+  <g fill="#f6f1ea" transform="translate(16 16) scale(.8) translate(-16 -16)">
+    <rect x="3" y="11" width="26" height="10" rx="3"/>
+    <rect x="7" y="3.5" width="6.5" height="4.5" rx="2.25"/>
+    <rect x="18.5" y="3.5" width="6.5" height="4.5" rx="2.25"/>
+    <rect x="7" y="24" width="6.5" height="4.5" rx="2.25"/>
+    <rect x="18.5" y="24" width="6.5" height="4.5" rx="2.25"/>
   </g>
-  <rect x="17" y="17" width="7" height="7" rx="1.5" fill="#ffffff"/>
 </svg>
