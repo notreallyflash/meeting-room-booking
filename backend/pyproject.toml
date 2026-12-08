@@ -20,6 +20,8 @@ dev = [
     "pytest-asyncio>=0.24",
     "httpx>=0.28",
     "ruff>=0.8",
+    # Only for scripts/google_connect.py (the one-time Google sign-in); never in the image.
+    "google-auth-oauthlib>=1.5",
 ]
 
 [build-system]

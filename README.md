@@ -522,11 +522,27 @@ Names only; the values live in the local `.env`, which Git ignores. Never commit
 |---|---|
 | `GOOGLE_CALENDAR_ID` | The dedicated calendar's ID, from its Google Calendar settings |
 | `GOOGLE_OAUTH_CLIENT_FILE` | Path to Google's OAuth client file (type "Desktop app"). Must be **outside** the repository |
-| `GOOGLE_OAUTH_REFRESH_TOKEN` | A secret: the central Google account's OAuth refresh token |
+| `GOOGLE_OAUTH_REFRESH_TOKEN` | A secret. Written to `.env` by `scripts/google_connect.py` |
 
 With all three set, the API also refuses to start if the client file is inside the
 repository or cannot be used. Its startup log says
 `Google Calendar sync: on (demo mode: sync failures are not stored)` or `... off`.
+
+### Connecting, once
+
+Run this from `backend/` in your own PowerShell window. It needs the development
+dependencies, which First-time setup installs; the sign-in library is not in the Docker
+image.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\google_connect.py --account <central account email> --calendar-id <calendar ID>
+```
+
+The script opens Google sign-in in the browser and asks for one scope,
+`calendar.events.owned` (events on calendars the account owns, nothing else). It then
+checks the token and the calendar, and writes the three settings into `.env` in one
+atomic step. The script's docstring
+describes every step and check.
 
 ### Booking and cancelling
 
@@ -582,8 +598,8 @@ Known limits of this demo design:
   in `.env`, and never paste it into logs, tickets or chat.
 - **No access token is kept.** Each sync exchanges the refresh token for a new access
   token.
-- **When it expires or is revoked**, sync reports `"failed"` and a warning is logged,
-  until a new refresh token is issued and set in `.env`. If the OAuth consent
+- **When it expires or is revoked**, sync reports `"failed"`, and the log says to run
+  `scripts/google_connect.py` again; run it to issue a new one. If the OAuth consent
   screen is set to the "External" user type with publishing status "Testing", Google
   issues refresh tokens that expire after seven days, so a demo set up more than a week
   ahead may need this. See "Refresh token expiration" in Google's
