@@ -313,15 +313,47 @@ An SSO login would be a new module that identifies the employee and then calls
 
 ## Booking API
 
-All booking endpoints require a signed-in employee (the session cookie from login).
+All booking and room endpoints require a signed-in employee (the session cookie from login).
 
 | Method | Path | Purpose | Responses |
 |---|---|---|---|
-| GET | `/api/v1/availability?date=YYYY-MM-DD` | One day's bookings and free/booked intervals | `200`, `422` bad date |
-| POST | `/api/v1/bookings` | Book the room | `201`, `409` time taken, `422` invalid |
+| GET | `/api/v1/rooms` | The active rooms that can be booked, by name | `200` |
+| GET | `/api/v1/availability?date=YYYY-MM-DD[&room_id=…]` | One room's bookings and free/booked intervals for one day (the HQ room unless `room_id` is given) | `200`, `404` room unknown or inactive, `422` bad date or room id |
+| POST | `/api/v1/bookings` | Book a room (the HQ room unless `room_id` is given) | `201`, `409` time taken or room inactive, `422` invalid |
 | GET | `/api/v1/bookings/mine?scope=upcoming\|past` | Your own bookings | `200` |
 | GET | `/api/v1/bookings/{id}` | One of your bookings | `200`, `404` |
 | DELETE | `/api/v1/bookings/{id}` | Cancel one of your bookings | `200`, `404`, `409` already ended |
+| POST | `/api/v1/bookings/{id}/calendar-sync` | Try the Google Calendar step again for one of your bookings (see Google Calendar) | `200`, `404` |
+
+### Rooms
+
+```
+GET /api/v1/rooms
+```
+
+```json
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "name": "HQ Meeting Room",
+    "capacity": null,
+    "description": null,
+    "amenities": [],
+    "is_active": true
+  }
+]
+```
+
+- The list holds the active rooms only. An inactive room is left out, the HQ room
+  included; when no room is active, the list is `[]`.
+- Each room has exactly these fields: `id`, `name`, `capacity`, `description`,
+  `amenities` (amenity codes, `[]` when none) and `is_active` (always `true` here).
+- `capacity` is `null` while it is unknown, as the HQ room's is until an admin sets it.
+- Rooms are ordered by name, ignoring case (`Alpha`, `beta`, `charlie`), then by id.
+- A room's `id` is the `room_id` to give when booking it (Create a booking).
+- The endpoint is read-only and takes no parameters. Any other method gets `405`.
+  Creating, editing and deactivating rooms come with room administration
+  (`docs/V2_SPEC.md`, B.8, Slice 2).
 
 ### Times
 
@@ -366,6 +398,15 @@ GET /api/v1/availability?date=2026-12-06
   the window.
 - Other employees see a booking's title, time and the booker's name. They do not see
   the booker's email or the booking's description.
+- Without `room_id` the schedule covers the HQ room, and its `room_name` is the
+  `ROOM_NAME` setting, exactly as before rooms existed.
+- With `room_id` it covers that room only, and `room_name` is the room's stored name.
+  The room must be active: an unknown or inactive room is `404 {"detail": "Room not
+  found."}`, because `GET /api/v1/rooms` lists active rooms only.
+- Either way, bookings in other rooms never appear in the schedule.
+- `room_id` is a bridge for the multi-room screens. A multi-day, multi-room
+  `GET /api/v1/calendar` is planned to replace this endpoint (`docs/V2_SPEC.md`, B.3
+  and B.8, Slice 3).
 
 ### Create a booking
 
@@ -376,11 +417,33 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data "@booking.jso
 ```
 
 - `title` is required (1 to 200 characters). `description` is optional (up to 2000).
+- `room_id` is optional. Without it, or with `null`, the booking is for the HQ room
+  (`00000000-0000-4000-8000-000000000001`, created by migration `0006`), so V1 clients
+  keep working unchanged. `GET /api/v1/rooms` lists the rooms that can be booked (see
+  Rooms). No endpoint creates rooms yet: until room administration exists
+  (`docs/V2_SPEC.md`, B.8), the HQ room is the only room.
+- `attendee_count` is optional: a whole number from 1 to 500 (`"8"`, `8.0` and `true`
+  are refused). When given, it must not exceed the room's capacity. While a room's
+  capacity is unknown, as the HQ room's is until an admin sets it, any count is
+  refused: leave it out.
 - The booking always belongs to the signed-in employee. Any other field, such as
   `employee_id`, is refused with `422`.
 - `422` with a plain message is returned when the time is invalid: end not after start,
   start in the past, off the slot grid, or outside a configured rule.
-- `409` is returned when the time overlaps a confirmed booking.
+- `422` `Room not found.` is returned for a `room_id` that does not exist.
+- `409` `This room is not available for booking.` is returned for a room that is not
+  active. It is reported before any overlap.
+- `422` is returned when the attendee count does not fit the room:
+  `This room holds at most 6 people.` (with the room's capacity), or, while the
+  capacity is unknown, `This room's capacity is not set yet, so an attendee count
+  cannot be checked. Leave it out.`
+- `409` is returned when the time overlaps a confirmed booking in the same room.
+  Bookings in other rooms never conflict, and one employee may hold overlapping
+  bookings in different rooms.
+- The checks run in that order: the request's fields, the time, the room, the attendee
+  count, then overlaps.
+- Every booking response (create, my bookings, details and cancel) includes `room_id`
+  and `attendee_count` (`null` when no count was given, as for every V1 booking).
 
 ### My bookings, details and cancelling
 
@@ -403,18 +466,143 @@ curl.exe -b cookies.txt -X DELETE http://127.0.0.1:8000/api/v1/bookings/<booking
 
 ### How double-booking is prevented
 
-The database itself refuses overlapping confirmed bookings, through this constraint on
-the `bookings` table:
+The database itself refuses overlapping confirmed bookings in the same room, through
+this constraint on the `bookings` table (migration `0008`):
 
 ```sql
-EXCLUDE USING gist (tstzrange(start_at, end_at, '[)') WITH &&) WHERE (status = 'confirmed')
+EXCLUDE USING gist (room_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&) WHERE (status = 'confirmed')
 ```
 
 It holds even if two people submit the same slot at the same instant, and even for
 changes made outside the application. The API also checks for overlaps first so it can
-answer with a clear `409`, but the constraint is the guarantee. No PostgreSQL extension
-is required: `btree_gist` would only be needed if the constraint also compared a plain
-column such as a room id, and there is a single room.
+answer with a clear `409`, but the constraint is the guarantee.
+
+Before that check, requests for the same room take turns: each takes a
+transaction-scoped advisory lock for its room (`pg_advisory_xact_lock` with a two-part
+key derived from the room's id), so requests for different rooms do not wait for each
+other. The room's row is read `FOR SHARE` in the same transaction, so a change to the
+room, such as a future deactivation, waits until the booking is committed or refused.
+
+Comparing `room_id` with `=` inside a GiST index needs the `btree_gist` extension.
+Migration `0005` installs it if it is missing; it is a trusted extension, so a role with
+`CREATE` on the database may install it. The API books the HQ room when no `room_id` is
+given; for rows written outside the API, `bookings.room_id` defaults to the HQ room too.
+
+## Google Calendar
+
+Optional, and for the local demo only (design G1; the durable designs G2 and G3 are in
+`docs/V2_SPEC.md`, B.5). The three settings under Settings decide whether it runs:
+
+| Settings in `.env` | Result |
+|---|---|
+| None of the three (the default) | Sync is **off**. Nothing is sent to Google, and booking responses say `"calendar_sync": "disabled"` |
+| All three, with a usable client file outside the repository | Sync is **on** |
+| Only one or two of them | The API **refuses to start** and names the three settings that must be set together |
+
+A setting with an empty value (`GOOGLE_CALENDAR_ID=`) counts as not set. `render.yaml`
+sets none of them.
+
+### What is sent
+
+One central Google account owns one dedicated calendar, "Meeting Room Bookings". Each
+confirmed booking has one event in it, holding:
+
+- the booking's title (as the event title) and its room's name (as the location);
+- its start and end;
+- the booking id, as private metadata. The event id is derived from the booking id.
+
+The booker's name and email and the booking's description are never sent. Events have
+no guests, so Google sends no invitations.
+
+### Google Calendar settings
+
+Names only; the values live in the local `.env`, which Git ignores. Never commit them.
+
+| Setting | What it is |
+|---|---|
+| `GOOGLE_CALENDAR_ID` | The dedicated calendar's ID, from its Google Calendar settings |
+| `GOOGLE_OAUTH_CLIENT_FILE` | Path to Google's OAuth client file (type "Desktop app"). Must be **outside** the repository |
+| `GOOGLE_OAUTH_REFRESH_TOKEN` | A secret: the central Google account's OAuth refresh token |
+
+With all three set, the API also refuses to start if the client file is inside the
+repository or cannot be used. Its startup log says
+`Google Calendar sync: on (demo mode: sync failures are not stored)` or `... off`.
+
+### Booking and cancelling
+
+1. **Create** (`POST /api/v1/bookings`): the booking is saved first. Then one call to
+   Google creates its event.
+2. **Cancel** (`DELETE /api/v1/bookings/{id}`): the booking is cancelled first. Then
+   one call deletes its event; an event that is already gone counts as done.
+
+Both responses add `calendar_sync`:
+
+| Value | Meaning |
+|---|---|
+| `"synced"` | The calendar matches the booking |
+| `"failed"` | It may not match. The booking is saved regardless |
+| `"disabled"` | Sync is off |
+
+The calendar never blocks or undoes a booking. The Google calls run on a worker thread
+with an 8-second timeout per request, so a slow Google makes the response slower, never
+wrong.
+
+### When sync fails
+
+A failure is logged as a warning with the booking id and a short reason, never a token
+or the event's content. It is **not stored anywhere**, and the web app does not show
+`calendar_sync` yet. The only way to put it right is to retry:
+
+```
+POST /api/v1/bookings/{id}/calendar-sync
+```
+
+- **Owner only:** you must be signed in, and it works only on your own bookings.
+  Someone else's booking, or one that does not exist, gets the same `404`. The usual
+  Origin check applies.
+- **What it does:** brings the event in line with the booking. A confirmed booking gets
+  its event (created, or an existing one checked); a cancelled one has its event
+  deleted. The booking itself is not changed.
+- **Response:** the booking with a new `calendar_sync`. It is safe to repeat.
+
+Known limits of this demo design:
+
+- **Duplicates:** idempotency is best effort; a duplicate event cannot be ruled out
+  completely.
+- **Events deleted by hand** in Google Calendar are not recreated: retrying reports
+  `"failed"`.
+- **A create and a cancel running at the same moment** can leave an event for a
+  cancelled booking; a retry removes it.
+- **Renaming a room** does not update existing events; each keeps the old location
+  until it is retried.
+
+### The refresh token
+
+- **It is a password.** It gives access to the central account's events: keep it only
+  in `.env`, and never paste it into logs, tickets or chat.
+- **No access token is kept.** Each sync exchanges the refresh token for a new access
+  token.
+- **When it expires or is revoked**, sync reports `"failed"` and a warning is logged,
+  until a new refresh token is issued and set in `.env`. If the OAuth consent
+  screen is set to the "External" user type with publishing status "Testing", Google
+  issues refresh tokens that expire after seven days, so a demo set up more than a week
+  ahead may need this. See "Refresh token expiration" in Google's
+  [Using OAuth 2.0 to Access Google APIs](https://developers.google.com/identity/protocols/oauth2).
+- **To stop sync:** remove the three settings from `.env` and restart the API. To also
+  cut Google access, remove the app's access in the central account's Google Account
+  security settings.
+
+### Testing
+
+- **Automated tests never reach Google.** The test settings force all three `GOOGLE_*`
+  values off, and the Google tests run against a scripted fake of Google's servers.
+- **Manual testing changes the real calendar.** With the three settings in `.env`, the
+  development API on port 8000 syncs to the real calendar: any booking created or
+  cancelled through it creates or deletes a real event. Get explicit approval before
+  testing against it, or test on an instance started without the `GOOGLE_*` settings,
+  where `calendar_sync` is `"disabled"`.
+- **Not for production:** failures are not stored or reconciled. That needs the G2
+  design (an outbox and stored per-event state, with a migration).
 
 ## Tests and checks
 
@@ -547,9 +735,16 @@ cd backend
 | Revision | Creates |
 |---|---|
 | `0001` | `employees` and `auth_sessions` tables |
-| `0002` | `bookings` table with the overlap exclusion constraint (no extension needed) |
+| `0002` | `bookings` table with a global overlap exclusion constraint (replaced by `0008`) |
 | `0003` | Trigger that deletes an employee's sessions when `is_active` changes |
 | `0004` | `login_throttles` table for login rate limiting |
+| `0005` | The `btree_gist` extension, only if missing (its downgrade removes it only if `0005` installed it) |
+| `0006` | `rooms` table, with the HQ room every V1 booking belongs to (capacity unknown until an admin sets it) |
+| `0007` | `bookings.room_id` (default: the HQ room) and `bookings.attendee_count` (NULL when unknown) |
+| `0008` | Overlap constraint scoped to one room, replacing the global one |
+
+The downgrades of `0006` to `0008` refuse, changing nothing, when they would lose data
+(another room, a booking in it, a recorded attendee count, or an edited HQ room).
 
 ## Production deployment checklist
 

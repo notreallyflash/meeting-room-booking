@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bookings import service
 from app.models import Booking, Employee
+from app.rooms import HQ_ROOM_ID
 from tests.conftest import (
     KUWAIT,
     BookingFactory,
@@ -88,9 +89,40 @@ async def test_booking_is_created_for_the_logged_in_employee(
         "status",
         "created_at",
         "updated_at",
+        "room_id",
+        "attendee_count",
+        "calendar_sync",
     }
+    assert body["calendar_sync"] == "disabled"  # Google Calendar sync is off in tests
+    # A V1 request (no room, no attendee count) books the HQ room, with no count.
+    assert (body["room_id"], body["attendee_count"]) == (str(HQ_ROOM_ID), None)
     stored = await db.get(Booking, uuid.UUID(body["id"]))
     assert stored.employee_id == layla.id
+    assert (stored.room_id, stored.attendee_count) == (HQ_ROOM_ID, None)
+
+
+async def test_every_booking_response_carries_the_room_and_attendee_count(
+    as_layla: AsyncClient, layla: Employee, make_booking: BookingFactory
+) -> None:
+    """Create, both lists, details and cancel all return the two fields, as stored."""
+    # at() counts from base_day(), a week ahead: day=-9 ended two days ago, and day=1
+    # starts eight days from now, so each booking is in its scope whenever this runs.
+    ended = await make_booking(layla, at(10, day=-9), at(11, day=-9), title="Ended")
+    future = {"start_at": iso(at(10, day=1)), "end_at": iso(at(11, day=1))}
+    created = (await as_layla.post(BOOKINGS, json=payload(**future))).json()
+    expected = {"room_id": str(HQ_ROOM_ID), "attendee_count": None}
+
+    upcoming = (await as_layla.get(MINE)).json()
+    past = (await as_layla.get(MINE, params={"scope": "past"})).json()  # before any cancel
+    details = (await as_layla.get(f"{BOOKINGS}/{created['id']}")).json()
+    cancelled = (await as_layla.delete(f"{BOOKINGS}/{created['id']}")).json()
+
+    assert [b["id"] for b in upcoming] == [created["id"]]
+    assert [(b["id"], b["status"]) for b in past] == [(str(ended.id), "confirmed")]
+    assert (details["id"], cancelled["id"]) == (created["id"], created["id"])
+    assert cancelled["status"] == "cancelled"
+    for body in (created, upcoming[0], past[0], details, cancelled):
+        assert {key: body[key] for key in expected} == expected
 
 
 async def test_times_are_stored_in_utc_and_returned_in_office_time(
@@ -589,7 +621,10 @@ async def test_employee_can_view_their_own_booking(as_layla: AsyncClient) -> Non
     response = await as_layla.get(f"{BOOKINGS}/{created['id']}")
 
     assert response.status_code == 200
-    assert response.json() == created
+    # The same booking; only the create's Google Calendar outcome is not repeated.
+    assert response.json() == {
+        key: value for key, value in created.items() if key != "calendar_sync"
+    }
 
 
 async def test_employee_cannot_view_another_employees_booking(

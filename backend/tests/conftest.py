@@ -8,7 +8,9 @@ runs with the fixed settings from make_settings() unless a test changes them
 through the use_settings fixture.
 """
 
+import itertools
 import secrets
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -19,13 +21,14 @@ from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 
 from app.auth.passwords import hash_password
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.main import app
-from app.models import Booking, Employee
+from app.models import Booking, Employee, Room
+from app.rooms import HQ_ROOM_ID, HQ_ROOM_NAME
 from tests.db_safety import UnsafeTestDatabase, check_test_database_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -41,6 +44,7 @@ KUWAIT = ZoneInfo("Asia/Kuwait")
 
 EmployeeFactory = Callable[..., Awaitable[Employee]]
 BookingFactory = Callable[..., Awaitable[Booking]]
+RoomFactory = Callable[..., Awaitable[Room]]
 ClientFactory = Callable[..., Awaitable[AsyncClient]]
 SettingsSetter = Callable[..., Settings]
 
@@ -49,8 +53,15 @@ SettingsSetter = Callable[..., Settings]
 
 
 def make_settings(**overrides: object) -> Settings:
-    """Fixed settings for tests: 30-minute slots, Kuwait time, no optional rules."""
+    """Fixed settings for tests: 30-minute slots, Kuwait time, no optional rules.
+
+    Google Calendar sync is off even if GOOGLE_* variables are set in the environment:
+    no test ever reaches Google. Tests that need it on pass the three settings.
+    """
     values: dict[str, object] = {
+        "google_calendar_id": None,
+        "google_oauth_client_file": None,
+        "google_oauth_refresh_token": None,
         "database_url": "postgresql+asyncpg://unused:unused@127.0.0.1:1/unused",
         "room_name": "Test Room",
         "office_timezone": "Asia/Kuwait",
@@ -139,7 +150,28 @@ async def engine(test_database_url: str, migrated_database: None) -> AsyncIterat
     yield engine
     async with engine.begin() as connection:  # leave no rows behind for the next test
         await connection.execute(text("TRUNCATE employees, login_throttles CASCADE"))
+        await reset_rooms(connection)
     await engine.dispose()
+
+
+async def reset_rooms(connection: AsyncConnection) -> None:
+    """Back to the migration-seeded state: only the HQ room, exactly as 0006 inserted it.
+
+    TRUNCATE ... CASCADE empties bookings but not rooms (rooms refers to nothing), so
+    a room added by a test would otherwise leak into later tests, and into the
+    migration tests, whose downgrades refuse while other rooms exist.
+    """
+    await connection.execute(text("DELETE FROM rooms WHERE id <> :hq"), {"hq": HQ_ROOM_ID})
+    await connection.execute(
+        text(
+            "UPDATE rooms SET name = :name, capacity = NULL, description = NULL,"
+            " amenities = '{}', is_active = true WHERE id = :hq"
+            " AND (name, capacity, description, amenities, is_active)"
+            " IS DISTINCT FROM (CAST(:name AS text), NULL::integer, NULL::text,"
+            " '{}'::text[], true)"
+        ),
+        {"hq": HQ_ROOM_ID, "name": HQ_ROOM_NAME},
+    )
 
 
 @pytest.fixture
@@ -224,9 +256,13 @@ def make_booking(db: AsyncSession) -> BookingFactory:
         title: str = "Existing meeting",
         status: str = "confirmed",
         description: str | None = None,
+        room_id: uuid.UUID = HQ_ROOM_ID,
+        attendee_count: int | None = None,
     ) -> Booking:
         booking = Booking(
             employee_id=employee.id,
+            room_id=room_id,
+            attendee_count=attendee_count,
             title=title,
             description=description,
             start_at=start_at,
@@ -237,5 +273,32 @@ def make_booking(db: AsyncSession) -> BookingFactory:
         await db.commit()
         await db.refresh(booking)
         return booking
+
+    return make
+
+
+@pytest.fixture
+def make_room(db: AsyncSession) -> RoomFactory:
+    """Inserts a room besides the HQ room. The engine fixture's cleanup removes it."""
+    numbers = itertools.count(1)
+
+    async def make(
+        name: str | None = None,
+        capacity: int = 6,
+        is_active: bool = True,
+        description: str | None = None,
+        amenities: list[str] | None = None,
+    ) -> Room:
+        room = Room(
+            name=name or f"Test room {next(numbers)}",
+            capacity=capacity,
+            is_active=is_active,
+            description=description,
+            amenities=amenities if amenities is not None else [],
+        )
+        db.add(room)
+        await db.commit()
+        await db.refresh(room)
+        return room
 
     return make
