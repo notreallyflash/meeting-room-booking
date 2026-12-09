@@ -10,7 +10,7 @@ from app.config import Settings
 
 REQUIRED = {
     "database_url": "postgresql+asyncpg://u:p@localhost/db",
-    "room_name": "HQ Meeting Room",
+    "room_name": "Classroom",
     "office_timezone": "Asia/Kuwait",
     "slot_minutes": 30,
 }
@@ -432,13 +432,13 @@ def test_whole_slot_office_hours_are_still_accepted() -> None:
 def test_timezone_room_name_and_database_url_are_stripped() -> None:
     settings = make(
         office_timezone="  Asia/Kuwait \t",
-        room_name="  HQ Meeting Room  ",
+        room_name="  Classroom  ",
         database_url="  postgresql+asyncpg://u:p@localhost/db  ",
     )
 
     assert settings.office_timezone == "Asia/Kuwait"
     assert settings.tz.key == "Asia/Kuwait"
-    assert settings.room_name == "HQ Meeting Room"
+    assert settings.room_name == "Classroom"
     assert settings.database_url == "postgresql+asyncpg://u:p@localhost/db"
 
 
@@ -527,3 +527,26 @@ def test_the_insecure_cookie_error_does_not_echo_the_origins() -> None:
         make(session_cookie_secure=False, cors_origins="https://internal-name.example.com")
 
     assert "internal-name" not in str(refused.value)
+
+
+def test_calendar_check_and_restore_default_to_hourly_checks_and_no_restoring() -> None:
+    settings = make()
+    assert settings.google_calendar_check_minutes == 60
+    assert settings.google_calendar_restore_deleted is False
+
+
+def test_calendar_checks_can_be_turned_off_and_are_bounded() -> None:
+    assert make(google_calendar_check_minutes=0).google_calendar_check_minutes == 0
+    for wrong in (-1, 10081):
+        with pytest.raises(ValidationError):
+            make(google_calendar_check_minutes=wrong)
+
+
+def test_restoring_deleted_events_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GOOGLE_CALENDAR_RESTORE_DELETED", "true")
+    monkeypatch.setenv("GOOGLE_CALENDAR_CHECK_MINUTES", "15")
+    settings = make()
+    assert settings.google_calendar_restore_deleted is True
+    assert settings.google_calendar_check_minutes == 15

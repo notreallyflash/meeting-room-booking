@@ -175,8 +175,8 @@ test('past and cancelled bookings offer no cancel action', async () => {
 test('a booking made on the schedule shows up under My Bookings', async () => {
   createFakeApi()
   const { user } = renderApp('/')
-  await user.click(await screen.findByRole('button', { name: 'Book HQ Meeting Room from 11:00, Sunday 6 December 2026' }))
-  const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
+  await user.click(await screen.findByRole('button', { name: 'Book Classroom from 11:00, Sunday 6 December 2026' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Book Classroom' }))
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('11:00'))
   await user.type(dialog.getByLabelText('Title'), 'Planning')
   await user.click(dialog.getByRole('button', { name: 'Book room' }))

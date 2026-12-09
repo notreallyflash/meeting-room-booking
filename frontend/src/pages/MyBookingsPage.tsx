@@ -12,6 +12,7 @@ import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Icon } from '../components/ui/Icon'
 import { Toast } from '../components/ui/Toast'
+import { withCalendarSyncNote } from '../lib/calendarSync'
 import { peopleLabel, roomNameFor } from '../lib/rooms'
 import {
   addDays,
@@ -106,6 +107,25 @@ function BookingRow({
               <span className="flex items-center gap-1.5">
                 <Icon name="users" size={12} />
                 {peopleLabel(booking.attendee_count)}
+              </span>
+            )}
+            {booking.cancelled_by_office && (
+              <span className="flex items-center gap-1.5 font-medium text-ink-secondary" data-cancelled-by-office>
+                <Icon name="info" size={12} />
+                Cancelled by the office
+              </span>
+            )}
+            {/* Only when Google Calendar has not caught up; nothing while all is well. */}
+            {booking.calendar_sync === 'failed' && (
+              <span className="flex items-center gap-1.5 font-medium text-danger" data-calendar-sync="failed">
+                <Icon name="info" size={12} />
+                Google Calendar not updated
+              </span>
+            )}
+            {booking.calendar_sync === 'pending' && (
+              <span className="flex items-center gap-1.5" data-calendar-sync="pending">
+                <Icon name="clock" size={12} />
+                Google Calendar updating
               </span>
             )}
             {/* Phones: the status sits under the title, leaving the title the full width. */}
@@ -297,9 +317,9 @@ export function MyBookingsPage() {
         <BookingDetailsDialog
           booking={open}
           onClose={() => setOpen(null)}
-          onCancelled={(booking) => {
+          onCancelled={(booking, calendarSync) => {
             setOpen(null)
-            setNotice(describeBooking('Cancelled', booking))
+            setNotice(withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true))
           }}
         />
       )}

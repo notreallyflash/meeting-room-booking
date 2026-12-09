@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
-import { at, BOARDROOM, createFakeApi, HQ_ROOM, HUDDLE_ROOM, LAYLA, OMAR, TODAY, type FakeApi } from './fakeApi'
+import { at, MEETING_ROOM, createFakeApi, HQ_ROOM, HUDDLE_ROOM, LAYLA, OMAR, TODAY, type FakeApi } from './fakeApi'
 import { dialogsRestoreFocusAsBrowsersDo } from './browserBehaviour'
 import { renderApp } from './renderApp'
 
@@ -17,9 +17,9 @@ const WEEK_DAYS = ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026
 /** For tests that render a week of slots, or several rooms over several steps: slower than most on a loaded machine. */
 const SLOW = 15_000
 
-/** Three active rooms. By name: Boardroom, HQ Meeting Room, Huddle Room. */
+/** Three active rooms. By name: Classroom (the HQ room), Huddle Room, Meeting Room. */
 function withRooms(api: FakeApi) {
-  api.state.rooms.push({ ...BOARDROOM }, { ...HUDDLE_ROOM })
+  api.state.rooms.push({ ...MEETING_ROOM }, { ...HUDDLE_ROOM })
 }
 
 function location() {
@@ -111,15 +111,15 @@ describe('Week view', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('6 – 12 December 2026')
     expect(screen.getByRole('button', { name: 'Week' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Day' })).toHaveAttribute('aria-pressed', 'false')
-    const calendar = within(screen.getByRole('region', { name: 'HQ Meeting Room, week of 6 – 12 December 2026' }))
+    const calendar = within(screen.getByRole('region', { name: 'Classroom, week of 6 – 12 December 2026' }))
     expect(calendar.getAllByRole('group').map((group) => group.getAttribute('aria-label'))).toEqual([
-      'HQ Meeting Room, Sun 6 December',
-      'HQ Meeting Room, Mon 7 December',
-      'HQ Meeting Room, Tue 8 December',
-      'HQ Meeting Room, Wed 9 December',
-      'HQ Meeting Room, Thu 10 December',
-      'HQ Meeting Room, Fri 11 December',
-      'HQ Meeting Room, Sat 12 December',
+      'Classroom, Sun 6 December',
+      'Classroom, Mon 7 December',
+      'Classroom, Tue 8 December',
+      'Classroom, Wed 9 December',
+      'Classroom, Thu 10 December',
+      'Classroom, Fri 11 December',
+      'Classroom, Sat 12 December',
     ])
     expect(scheduleRequests(api)).toEqual(WEEK_DAYS.map((day) => [HQ_ROOM.id, day]))
 
@@ -143,15 +143,15 @@ describe('Week view', () => {
     ])
 
     // Each column's slots and bookings carry that column's own day.
-    const tuesday = within(calendar.getByRole('group', { name: 'HQ Meeting Room, Tue 8 December' }))
+    const tuesday = within(calendar.getByRole('group', { name: 'Classroom, Tue 8 December' }))
     expect(tuesday.getByRole('button', { name: /^Planning, 10:00 to 11:00, booked by Omar Test/ })).toBeInTheDocument()
-    expect(tuesday.getByRole('button', { name: 'Book HQ Meeting Room from 09:00, Tuesday 8 December 2026' })).toBeInTheDocument()
+    expect(tuesday.getByRole('button', { name: 'Book Classroom from 09:00, Tuesday 8 December 2026' })).toBeInTheDocument()
     expect(tuesday.queryByRole('button', { name: /from 10:00/ })).not.toBeInTheDocument()
-    const sunday = within(calendar.getByRole('group', { name: 'HQ Meeting Room, Sun 6 December' }))
+    const sunday = within(calendar.getByRole('group', { name: 'Classroom, Sun 6 December' }))
     expect(sunday.queryByRole('button', { name: /from 08:30/ })).not.toBeInTheDocument() // past
-    expect(sunday.getByRole('button', { name: `Book HQ Meeting Room from 09:00, ${SUNDAY}` })).toBeInTheDocument()
+    expect(sunday.getByRole('button', { name: `Book Classroom from 09:00, ${SUNDAY}` })).toBeInTheDocument()
     // The single room is shown in the toolbar, as a way to change it.
-    expect(screen.getByRole('button', { name: 'Room: HQ Meeting Room. Change room' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Room: Classroom. Change room' })).toBeInTheDocument()
   })
 
   test('Previous and Next week step seven days, keeping the view in the address', { timeout: SLOW }, async () => {
@@ -214,16 +214,16 @@ describe('Week view', () => {
     api.addBooking({ title: 'Huddle stand-up', start_at: at(TODAY, '10:00'), end_at: at(TODAY, '10:30'), room_id: HUDDLE_ROOM.id, mine: false })
     const { user } = renderApp('/?view=week')
     await scheduleLoaded()
-    const roomButton = screen.getByRole('button', { name: 'Room: Boardroom. Change room' })
+    const roomButton = screen.getByRole('button', { name: 'Room: Classroom. Change room' })
     expect(roomButton).toHaveAttribute('aria-haspopup', 'dialog')
     expect(screen.queryByRole('button', { name: /Huddle stand-up/ })).not.toBeInTheDocument()
 
     await user.click(roomButton)
     const picker = within(await screen.findByRole('dialog', { name: 'Choose a room' }))
     const radios = picker.getAllByRole('radio')
-    expect(radios.map((radio) => radio.getAttribute('value'))).toEqual([BOARDROOM.id, HQ_ROOM.id, HUDDLE_ROOM.id])
-    expect(picker.getByRole('radio', { name: /^Boardroom/ })).toBeChecked()
-    expect(picker.getByRole('radio', { name: /^Boardroom/ })).toHaveFocus()
+    expect(radios.map((radio) => radio.getAttribute('value'))).toEqual([HQ_ROOM.id, HUDDLE_ROOM.id, MEETING_ROOM.id])
+    expect(picker.getByRole('radio', { name: /^Classroom/ })).toBeChecked()
+    expect(picker.getByRole('radio', { name: /^Classroom/ })).toHaveFocus()
 
     await user.click(picker.getByRole('radio', { name: /^Huddle Room/ }))
     expect(location()).toBe(`/?room=${HUDDLE_ROOM.id}&view=week`)
@@ -248,7 +248,7 @@ describe('Week view', () => {
     await user.click(screen.getByRole('button', { name: 'Week' }))
     expect(location()).toBe('/?date=2026-12-09&view=week')
     expect(await screen.findByRole('heading', { level: 1, name: '6 – 12 December 2026' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Room: Boardroom. Change room' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Room: Classroom. Change room' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Day' }))
     expect(location()).toBe('/?date=2026-12-09')
@@ -311,14 +311,14 @@ describe('room details popover', () => {
     createFakeApi()
     const { user } = renderApp('/')
     await scheduleLoaded()
-    const trigger = screen.getByRole('button', { name: 'HQ Meeting Room details' })
+    const trigger = screen.getByRole('button', { name: 'Classroom details' })
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
 
     act(() => trigger.focus())
     await user.keyboard('{Enter}')
 
-    const popover = await screen.findByRole('dialog', { name: 'HQ Meeting Room' })
+    const popover = await screen.findByRole('dialog', { name: 'Classroom' })
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
     expect(popover).toHaveFocus()
     const details = within(popover)
@@ -328,7 +328,7 @@ describe('room details popover', () => {
 
     await user.keyboard('{Escape}')
 
-    expect(screen.queryByRole('dialog', { name: 'HQ Meeting Room' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Classroom' })).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
@@ -338,13 +338,13 @@ describe('room details popover', () => {
     withRooms(api)
     const { user } = renderApp('/')
     await scheduleLoaded()
-    const trigger = screen.getByRole('button', { name: 'Boardroom details' })
+    const trigger = screen.getByRole('button', { name: 'Meeting Room details' })
 
     await user.click(trigger)
 
-    const details = within(await screen.findByRole('dialog', { name: 'Boardroom' }))
+    const details = within(await screen.findByRole('dialog', { name: 'Meeting Room' }))
     expect(details.getByText('Up to 10 people')).toBeInTheDocument()
-    expect(details.getByText(BOARDROOM.description!)).toBeInTheDocument()
+    expect(details.getByText(MEETING_ROOM.description!)).toBeInTheDocument()
     expect(within(details.getByRole('list', { name: 'Amenities' })).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Display',
       'Speakerphone',
@@ -353,7 +353,7 @@ describe('room details popover', () => {
     ])
 
     await user.click(details.getByRole('button', { name: 'Close' }))
-    expect(screen.queryByRole('dialog', { name: 'Boardroom' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Meeting Room' })).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
   })
 
@@ -378,12 +378,12 @@ describe('room details popover', () => {
     const { user } = renderApp('/?date=2026-12-09')
     await scheduleLoaded()
 
-    await user.click(screen.getByRole('button', { name: 'HQ Meeting Room details' }))
-    await user.click(within(screen.getByRole('dialog', { name: 'HQ Meeting Room' })).getByRole('button', { name: 'Show week' }))
+    await user.click(screen.getByRole('button', { name: 'Classroom details' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Classroom' })).getByRole('button', { name: 'Show week' }))
 
     expect(location()).toBe(`/?date=2026-12-09&room=${HQ_ROOM.id}&view=week`)
-    expect(await screen.findByRole('region', { name: 'HQ Meeting Room, week of 6 – 12 December 2026' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Room: HQ Meeting Room. Change room' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'Classroom, week of 6 – 12 December 2026' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Room: Classroom. Change room' })).toBeInTheDocument()
   })
 })
 
@@ -395,7 +395,7 @@ describe('phone layout', () => {
     const api = createFakeApi()
     withRooms(api)
     api.addBooking({ title: 'Huddle stand-up', start_at: at(TODAY, '10:00'), end_at: at(TODAY, '10:30'), room_id: HUDDLE_ROOM.id, mine: false })
-    const { user } = renderApp('/')
+    const { user } = renderApp(`/?room=${MEETING_ROOM.id}`)
 
     const schedule = within(await screen.findByRole('region', { name: 'Room schedule' }))
     await schedule.findByRole('heading', { name: "Today's schedule" })
@@ -405,19 +405,19 @@ describe('phone layout', () => {
     expect(heading).toHaveAccessibleName(SUNDAY)
     expect(schedule.getByText('Kuwait time · 30-minute slots')).toBeInTheDocument()
     expect(schedule.getByText('Free until 18:00')).toBeInTheDocument()
-    expect(scheduleRequests(api)).toEqual([[BOARDROOM.id, TODAY]])
+    expect(scheduleRequests(api)).toEqual([[MEETING_ROOM.id, TODAY]])
     // Room details: description and amenities.
     expect(schedule.getByRole('heading', { name: 'Room details' })).toBeInTheDocument()
-    expect(schedule.getByText(BOARDROOM.description!)).toBeInTheDocument()
+    expect(schedule.getByText(MEETING_ROOM.description!)).toBeInTheDocument()
     expect(schedule.getByRole('list', { name: 'Amenities' })).toHaveTextContent('Video conferencing')
 
-    const roomButton = schedule.getByRole('button', { name: 'Room: Boardroom, up to 10 people. Change room' })
+    const roomButton = schedule.getByRole('button', { name: 'Room: Meeting Room, up to 10 people. Change room' })
     await user.click(roomButton)
     const picker = within(await screen.findByRole('dialog', { name: 'Choose a room' }))
     expect(picker.getAllByRole('radio')).toHaveLength(3)
-    expect(picker.getByRole('radio', { name: /^Boardroom/ })).toBeChecked()
-    expect(picker.getByRole('radio', { name: /^Boardroom/ })).toHaveFocus()
-    expect(picker.getByRole('radio', { name: /^HQ Meeting Room/ })).toHaveAccessibleName(/Capacity not listed/)
+    expect(picker.getByRole('radio', { name: /^Meeting Room/ })).toBeChecked()
+    expect(picker.getByRole('radio', { name: /^Meeting Room/ })).toHaveFocus()
+    expect(picker.getByRole('radio', { name: /^Classroom/ })).toHaveAccessibleName(/Capacity not listed/)
 
     await user.click(picker.getByRole('radio', { name: /^Huddle Room/ }))
     // Chosen at once, while the dialog is still open.
@@ -429,7 +429,7 @@ describe('phone layout', () => {
     expect(screen.getByRole('button', { name: 'Room: Huddle Room, up to 4 people. Change room' })).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: /Huddle stand-up/ })).toBeInTheDocument()
     expect(scheduleRequests(api)).toEqual([
-      [BOARDROOM.id, TODAY],
+      [MEETING_ROOM.id, TODAY],
       [HUDDLE_ROOM.id, TODAY],
     ])
   })
@@ -443,9 +443,9 @@ describe('phone layout', () => {
     dialogsRestoreFocusAsBrowsersDo()
     const api = createFakeApi()
     withRooms(api)
-    const { user } = renderApp('/')
+    const { user } = renderApp(`/?room=${MEETING_ROOM.id}`)
 
-    await user.click(await screen.findByRole('button', { name: 'Room: Boardroom, up to 10 people. Change room' }))
+    await user.click(await screen.findByRole('button', { name: 'Room: Meeting Room, up to 10 people. Change room' }))
     const picker = within(await screen.findByRole('dialog', { name: 'Choose a room' }))
     await user.click(picker.getByRole('radio', { name: /^Huddle Room/ }))
     await user.click(picker.getByRole('button', { name: 'Show this room' }))
@@ -462,7 +462,7 @@ describe('phone layout', () => {
     await screen.findByRole('heading', { name: "Today's schedule" })
     expect(screen.queryByRole('button', { name: 'Week' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /week of/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Room: HQ Meeting Room, capacity not listed. Change room' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Room: Classroom, capacity not listed. Change room' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Previous day' })).toBeInTheDocument()
     expect(scheduleRequests(api)).toEqual([[HQ_ROOM.id, TODAY]])
   })
@@ -542,58 +542,58 @@ describe('calendar keyboard navigation', () => {
   test('the free slots are one Tab stop, and the arrow keys move within and across rooms', { timeout: SLOW }, async () => {
     const api = createFakeApi()
     withRooms(api)
-    // HQ is booked until 10:00; Huddle Room is free all day.
-    api.addBooking({ title: 'HQ meeting', start_at: at(TODAY, '09:00'), end_at: at(TODAY, '10:00'), mine: false })
+    // Huddle Room (the middle column) is booked until 10:00; the other rooms are free all day.
+    api.addBooking({ title: 'Huddle meeting', start_at: at(TODAY, '09:00'), end_at: at(TODAY, '10:00'), room_id: HUDDLE_ROOM.id, mine: false })
     const { user } = renderApp('/')
     await scheduleLoaded()
 
     const tabbable = () => slots().filter((slot) => slot.tabIndex === 0)
-    expect(tabbable()).toEqual([slotNamed('Boardroom', '09:00')]) // the first slot of the first room
+    expect(tabbable()).toEqual([slotNamed('Classroom', '09:00')]) // the first slot of the first room
     expect(slots().filter((slot) => slot.tabIndex === -1)).toHaveLength(slots().length - 1)
 
-    act(() => slotNamed('Boardroom', '09:00').focus())
+    act(() => slotNamed('Classroom', '09:00').focus())
     await user.keyboard('{ArrowDown}')
-    expect(slotNamed('Boardroom', '09:30')).toHaveFocus()
-    expect(tabbable()).toEqual([slotNamed('Boardroom', '09:30')])
+    expect(slotNamed('Classroom', '09:30')).toHaveFocus()
+    expect(tabbable()).toEqual([slotNamed('Classroom', '09:30')])
 
     await user.keyboard('{ArrowUp}')
-    expect(slotNamed('Boardroom', '09:00')).toHaveFocus()
+    expect(slotNamed('Classroom', '09:00')).toHaveFocus()
     await user.keyboard('{ArrowUp}') // nothing earlier: stays
-    expect(slotNamed('Boardroom', '09:00')).toHaveFocus()
+    expect(slotNamed('Classroom', '09:00')).toHaveFocus()
 
     // Right: the nearest slot at or after the same time in the next room.
     await user.keyboard('{ArrowRight}')
-    expect(slotNamed('HQ Meeting Room', '10:00')).toHaveFocus()
-    expect(tabbable()).toEqual([slotNamed('HQ Meeting Room', '10:00')])
+    expect(slotNamed('Huddle Room', '10:00')).toHaveFocus()
+    expect(tabbable()).toEqual([slotNamed('Huddle Room', '10:00')])
 
     await user.keyboard('{ArrowRight}')
-    expect(slotNamed('Huddle Room', '10:00')).toHaveFocus()
+    expect(slotNamed('Meeting Room', '10:00')).toHaveFocus()
     await user.keyboard('{ArrowRight}') // the last room: stays
-    expect(slotNamed('Huddle Room', '10:00')).toHaveFocus()
+    expect(slotNamed('Meeting Room', '10:00')).toHaveFocus()
 
     await user.keyboard('{ArrowLeft}')
-    expect(slotNamed('HQ Meeting Room', '10:00')).toHaveFocus()
+    expect(slotNamed('Huddle Room', '10:00')).toHaveFocus()
     await user.keyboard('{ArrowLeft}')
-    expect(slotNamed('Boardroom', '10:00')).toHaveFocus()
+    expect(slotNamed('Classroom', '10:00')).toHaveFocus()
 
     // Enter books the focused slot.
     await user.keyboard('{Enter}')
-    const dialog = within(await screen.findByRole('dialog', { name: 'Book Boardroom' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Book Classroom' }))
     await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('10:00'))
   })
 
   test('a room with nothing left to book is skipped', { timeout: SLOW }, async () => {
     const api = createFakeApi()
     withRooms(api)
-    api.addBooking({ title: 'HQ all day', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '18:00'), mine: false })
+    api.addBooking({ title: 'Huddle all day', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '18:00'), room_id: HUDDLE_ROOM.id, mine: false })
     const { user } = renderApp('/')
     await scheduleLoaded()
 
-    act(() => slotNamed('Boardroom', '11:00').focus())
+    act(() => slotNamed('Classroom', '11:00').focus())
     await user.keyboard('{ArrowRight}')
-    expect(slotNamed('Huddle Room', '11:00')).toHaveFocus()
+    expect(slotNamed('Meeting Room', '11:00')).toHaveFocus()
     await user.keyboard('{ArrowLeft}')
-    expect(slotNamed('Boardroom', '11:00')).toHaveFocus()
+    expect(slotNamed('Classroom', '11:00')).toHaveFocus()
   })
 })
 
@@ -620,7 +620,7 @@ describe('bookings on the calendar', () => {
   test('a booking that has ended is tagged "Ended"; one in progress is not', async () => {
     const api = createFakeApi()
     api.addBooking({ title: 'Early call', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '09:00'), mine: false }) // ends exactly now
-    api.addBooking({ title: 'My stand-up', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '08:30'), mine: true, room_id: BOARDROOM.id })
+    api.addBooking({ title: 'My stand-up', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '08:30'), mine: true, room_id: MEETING_ROOM.id })
     api.addBooking({ title: 'Running review', start_at: at(TODAY, '09:00'), end_at: at(TODAY, '09:30'), mine: true })
     withRooms(api)
     renderApp('/')
@@ -636,20 +636,20 @@ describe('bookings on the calendar', () => {
     const running = screen.getByRole('button', { name: 'Running review, 09:00 to 09:30, your booking. Show details' })
     expect(running).not.toHaveTextContent('Ended')
     // The room in use by you says so in its heading.
-    expect(within(screen.getByRole('heading', { level: 2, name: 'HQ Meeting Room' }).parentElement!).getByText('Booked until 09:30 · yours')).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { level: 2, name: 'Classroom' }).parentElement!).getByText('Booked until 09:30 · yours')).toBeInTheDocument()
   })
 
   test('clicking a booking opens its details', async () => {
     const api = createFakeApi()
     withRooms(api)
-    api.addBooking({ title: 'Board meeting', start_at: at(TODAY, '13:00'), end_at: at(TODAY, '14:00'), room_id: BOARDROOM.id, mine: false })
+    api.addBooking({ title: 'Board meeting', start_at: at(TODAY, '13:00'), end_at: at(TODAY, '14:00'), room_id: MEETING_ROOM.id, mine: false })
     const { user } = renderApp('/')
 
     await user.click(await screen.findByRole('button', { name: /^Board meeting, 13:00 to 14:00/ }))
 
     const dialog = within(await screen.findByRole('dialog', { name: 'Board meeting' }))
     expect(dialog.getByText('Omar Test')).toBeInTheDocument()
-    expect(dialog.getByText('Room').nextSibling).toHaveTextContent('Boardroom')
+    expect(dialog.getByText('Room').nextSibling).toHaveTextContent('Meeting Room')
   })
 })
 
@@ -686,7 +686,7 @@ describe('booking from a free slot', () => {
     const huddle = within(screen.getByRole('group', { name: 'Huddle Room' }))
     expect(await huddle.findByRole('button', { name: 'Planning, 11:00 to 12:00, your booking. Show details' })).toHaveTextContent('Yours')
     expect(huddle.queryByRole('button', { name: `Book Huddle Room from 11:00, ${SUNDAY}` })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: `Book Boardroom from 11:00, ${SUNDAY}` })).toBeInTheDocument() // other rooms unchanged
+    expect(screen.getByRole('button', { name: `Book Meeting Room from 11:00, ${SUNDAY}` })).toBeInTheDocument() // other rooms unchanged
     expect(api.callsTo('GET', '/availability').length).toBeGreaterThan(before)
   })
 
@@ -695,9 +695,9 @@ describe('booking from a free slot', () => {
     const { user } = renderApp('/?view=week')
     await scheduleLoaded()
 
-    await user.click(screen.getByRole('button', { name: 'Book HQ Meeting Room from 10:00, Tuesday 8 December 2026' }))
+    await user.click(screen.getByRole('button', { name: 'Book Classroom from 10:00, Tuesday 8 December 2026' }))
 
-    const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Book Classroom' }))
     expect(dialog.getByLabelText('Date')).toHaveValue('2026-12-08')
     await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('10:00'))
     await user.type(dialog.getByLabelText('Title'), 'Review')
@@ -709,7 +709,7 @@ describe('booking from a free slot', () => {
       end_at: '2026-12-08T08:00:00.000Z',
       room_id: HQ_ROOM.id,
     })
-    const tuesday = within(screen.getByRole('group', { name: 'HQ Meeting Room, Tue 8 December' }))
+    const tuesday = within(screen.getByRole('group', { name: 'Classroom, Tue 8 December' }))
     expect(await tuesday.findByRole('button', { name: /^Review, 10:00 to 11:00, your booking/ })).toBeInTheDocument()
     expect(screen.getByText('Tue 8').parentElement).toHaveTextContent('1 booking')
   })

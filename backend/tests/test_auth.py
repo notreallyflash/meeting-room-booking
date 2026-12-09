@@ -45,6 +45,7 @@ async def test_login_succeeds_and_returns_the_employee(
         "id": str(employee.id),
         "full_name": "Layla Test",
         "email": EMAIL,
+        "role": "employee",
     }
 
 
@@ -215,6 +216,7 @@ async def test_me_returns_the_logged_in_employee(
         "id": str(employee.id),
         "full_name": "Layla Test",
         "email": EMAIL,
+        "role": "employee",
     }
 
 

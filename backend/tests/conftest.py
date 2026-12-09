@@ -19,10 +19,18 @@ from zoneinfo import ZoneInfo
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
+from app import calendar_sync, google_calendar
 from app.auth.passwords import hash_password
 from app.config import Settings, get_settings
 from app.db import get_session
@@ -32,6 +40,11 @@ from app.rooms import HQ_ROOM_ID, HQ_ROOM_NAME
 from tests.db_safety import UnsafeTestDatabase, check_test_database_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+# The newest migration, where the disposable test database is kept. Tests that name
+# the head use this, so a new migration does not mean editing every such test.
+HEAD_REVISION: str = ScriptDirectory.from_config(
+    Config(BACKEND_DIR / "alembic.ini")
+).get_current_head()  # type: ignore[assignment]
 # pytest's exit code for a usage error: the whole run stops, nothing else runs.
 EXIT_UNSAFE = pytest.ExitCode.USAGE_ERROR
 
@@ -155,7 +168,8 @@ async def engine(test_database_url: str, migrated_database: None) -> AsyncIterat
 
 
 async def reset_rooms(connection: AsyncConnection) -> None:
-    """Back to the migration-seeded state: only the HQ room, exactly as 0006 inserted it.
+    """Back to the migration-seeded state: only the HQ room, as 0006 inserted it and
+    0010 named it (HQ_ROOM_NAME).
 
     TRUNCATE ... CASCADE empties bookings but not rooms (rooms refers to nothing), so
     a room added by a test would otherwise leak into later tests, and into the
@@ -197,6 +211,10 @@ async def make_client(engine: AsyncEngine) -> AsyncIterator[ClientFactory]:
             yield session
 
     app.dependency_overrides[get_session] = override_session
+    # Calendar attempts that outlive a request use their own sessions: same test DB.
+    app.dependency_overrides[calendar_sync.get_session_factory] = lambda: async_sessionmaker(
+        engine, expire_on_commit=False
+    )
     clients: list[AsyncClient] = []
 
     async def make(logged_in_as: str | None = None) -> AsyncClient:
@@ -212,7 +230,17 @@ async def make_client(engine: AsyncEngine) -> AsyncIterator[ClientFactory]:
     yield make
     for http in clients:
         await http.aclose()
+    await calendar_sync.drain()  # before the engine (and its tables) go
     app.dependency_overrides.pop(get_session, None)
+    app.dependency_overrides.pop(calendar_sync.get_session_factory, None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_google_token_cache() -> Iterator[None]:
+    """Access tokens cached by one test must not save another test its token request."""
+    google_calendar.TOKEN_CACHE.clear()
+    yield
+    google_calendar.TOKEN_CACHE.clear()
 
 
 @pytest.fixture

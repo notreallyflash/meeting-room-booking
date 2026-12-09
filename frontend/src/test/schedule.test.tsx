@@ -15,7 +15,7 @@ function withTwoBookings(api: FakeApi) {
   api.addBooking({ title: 'Team sync', start_at: at(TODAY, '13:00'), end_at: at(TODAY, '14:00') })
 }
 
-const HQ = 'HQ Meeting Room'
+const HQ = 'Classroom'
 const SUNDAY = 'Sunday 6 December 2026'
 
 function location() {
@@ -37,7 +37,7 @@ function slotNames(): string[] {
   return screen.queryAllByRole('button', { name: /^Book .+ from \d\d:\d\d, / }).map((b) => b.getAttribute('aria-label') ?? '')
 }
 
-/** "Book HQ Meeting Room from 09:30, Sunday 6 December 2026" */
+/** "Book Classroom from 09:30, Sunday 6 December 2026" */
 function slot(time: string, day = SUNDAY, room = HQ): string {
   return `Book ${room} from ${time}, ${day}`
 }
@@ -182,7 +182,7 @@ test('every free 30-minute slot from now on can be clicked; past and booked ones
   // 09:00-10:00 (2) + 11:00-13:00 (4) + 14:00-18:00 (8)
   expect(slots).toHaveLength(14)
   // All of them belong to the room's column.
-  expect(hqColumn().getAllByRole('button', { name: /^Book HQ Meeting Room from / })).toHaveLength(14)
+  expect(hqColumn().getAllByRole('button', { name: /^Book Classroom from / })).toHaveLength(14)
 })
 
 test('an empty day says so and offers the whole day', async () => {

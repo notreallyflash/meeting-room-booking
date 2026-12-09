@@ -47,7 +47,7 @@ ENV_TEXT = (
     "# Local settings (test)\n"
     "DATABASE_URL=postgresql+asyncpg://app:pw@127.0.0.1:5433/booking\n"
     "\n"
-    'ROOM_NAME="HQ Meeting Room"\n'
+    'ROOM_NAME="Classroom"\n'
     "OFFICE_TIMEZONE=Asia/Kuwait\n"
     "SLOT_MINUTES=30\n"
     "BREVO_SENDER_NAME='Meeting Room Booking'  # a comment\n"

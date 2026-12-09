@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID, ExcludeConstraint
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -38,10 +38,16 @@ __all__ = [
     "Base",
     "Booking",
     "BookingStatus",
+    "CalendarSyncRecord",
     "Employee",
     "LoginThrottle",
     "Room",
 ]
+
+
+class EmployeeRole(StrEnum):
+    EMPLOYEE = "employee"
+    ADMIN = "admin"
 
 
 class Employee(Base):
@@ -56,6 +62,7 @@ class Employee(Base):
     __table_args__ = (
         # Emails are stored lowercase so uniqueness is case-insensitive.
         CheckConstraint("email = lower(email)", name="email_lowercase"),
+        CheckConstraint("role IN ('employee', 'admin')", name="role_valid"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -68,6 +75,12 @@ class Employee(Base):
     email: Mapped[str] = mapped_column(Text, unique=True)
     password_hash: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # 'employee' or 'admin' (migration 0012). Never set from a request: registration and
+    # every API route leave the default; only scripts/admin_role.py changes it. Read from
+    # this row on every request, so a revoked role ends at the next request.
+    role: Mapped[str] = mapped_column(
+        Text, server_default=text("'employee'"), default=EmployeeRole.EMPLOYEE
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -180,6 +193,10 @@ class BookingStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+CANCEL_REASON_MIN_LENGTH = 3
+CANCEL_REASON_MAX_LENGTH = 300
+
+
 TITLE_MAX_LENGTH = 200
 
 
@@ -201,6 +218,15 @@ class Booking(Base):
         CheckConstraint(
             f"attendee_count IS NULL OR attendee_count BETWEEN 1 AND {ATTENDEE_COUNT_MAX}",
             name="attendee_count_valid",
+        ),
+        # An admin cancellation (0012) names the admin and a reason, together, and only
+        # on a cancelled booking. Both NULL for every other booking.
+        CheckConstraint(
+            "(cancelled_by IS NULL AND cancel_reason IS NULL) OR (status = 'cancelled'"
+            " AND cancelled_by IS NOT NULL AND cancel_reason IS NOT NULL"
+            f" AND char_length(btrim(cancel_reason)) BETWEEN {CANCEL_REASON_MIN_LENGTH}"
+            f" AND {CANCEL_REASON_MAX_LENGTH})",
+            name="admin_cancellation_valid",
         ),
         # The guarantee that a room is never double-booked. PostgreSQL rejects any
         # confirmed booking whose time range overlaps another confirmed one in the
@@ -239,7 +265,140 @@ class Booking(Base):
     status: Mapped[str] = mapped_column(
         Text, server_default=text("'confirmed'"), default=BookingStatus.CONFIRMED
     )
+    # Set only when an admin cancelled the booking on the booker's behalf (0012).
+    cancelled_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    cancel_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class CalendarSyncRecord(Base):
+    """Where one booking's Google Calendar event stands (design G1.5, app.calendar_sync).
+
+    One row per booking that sync has touched, kept for the booking's whole life:
+    bookings are never deleted (a cancellation only changes their status, and the
+    foreign keys to them RESTRICT), so a cancelled booking's row records whether its
+    event is gone yet. RESTRICT here too: a booking with a sync record cannot be
+    deleted by hand without first deciding what happens to its event.
+
+    desired: what Google should hold, "present" (confirmed) or "absent" (cancelled).
+    state: "pending" (work to do, possibly after a backoff), "synced" (Google matches
+    desired at this revision) or "failed" (attempts used up, or an error retrying
+    cannot fix; a manual retry starts again).
+    revision: +1 whenever desired changes, so a worker that started on an older
+    revision never marks the newer one done.
+    lease_token/lease_expires_at: the one process working on this row. A lease that
+    has expired (its process stopped or hung) can be taken over.
+    """
+
+    __tablename__ = "calendar_sync"
+    __table_args__ = (
+        CheckConstraint("desired IN ('present', 'absent')", name="desired_valid"),
+        CheckConstraint("state IN ('pending', 'synced', 'failed')", name="state_valid"),
+        CheckConstraint("revision >= 1", name="revision_positive"),
+        CheckConstraint("attempts >= 0", name="attempts_not_negative"),
+        CheckConstraint(
+            "(lease_token IS NULL) = (lease_expires_at IS NULL)", name="lease_complete"
+        ),
+        CheckConstraint(
+            "last_error IS NULL OR char_length(last_error) <= 300", name="last_error_length"
+        ),
+        # The worker's only scan: due work, expired leases and verification checks,
+        # oldest first. The predicate matches all three arms of the claim query, so the
+        # planner can use it. Synced and failed rows stay out of it.
+        Index(
+            "ix_calendar_sync_due",
+            "next_attempt_at",
+            postgresql_where=text(
+                "state = 'pending' OR lease_expires_at IS NOT NULL"
+                " OR verify_absent_until IS NOT NULL"
+            ),
+        ),
+    )
+
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bookings.id", ondelete="RESTRICT"), primary_key=True
+    )
+    desired: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'pending'"), default="pending")
+    revision: Mapped[int] = mapped_column(Integer, server_default=text("1"), default=1)
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"), default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A short, safe reason (Google's error code or an exception type), never a token
+    # or the event's content.
+    last_error: Mapped[str | None] = mapped_column(Text)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # F3 (migration 0011): until when a deletion is checked again, because a create's
+    # outcome was unknown and Google may still commit it. NULL almost always.
+    verify_absent_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AuditAction(StrEnum):
+    ROOM_CREATE = "room.create"
+    ROOM_UPDATE = "room.update"
+    ROOM_DEACTIVATE = "room.deactivate"
+    ROOM_ACTIVATE = "room.activate"
+    BOOKING_CANCEL = "booking.cancel"
+    ROLE_GRANT = "role.grant"
+    ROLE_REVOKE = "role.revoke"
+
+
+_AUDIT_ACTIONS = ", ".join(f"'{action.value}'" for action in AuditAction)
+
+
+class AdminAudit(Base):
+    """One privileged action (migration 0012): who, what, which record, when and why.
+
+    Append-only: a database trigger refuses UPDATE and DELETE. actor_id is the acting
+    admin; it is NULL only for a role change made by the owner's operator tool
+    (scripts/admin_role.py), which must record a reason. detail holds the changed
+    field names and their new (and old) values: never passwords, tokens or sessions.
+    """
+
+    __tablename__ = "admin_audit"
+    __table_args__ = (
+        CheckConstraint(f"action IN ({_AUDIT_ACTIONS})", name="action_valid"),
+        CheckConstraint("target_type IN ('room', 'booking', 'employee')", name="target_type_valid"),
+        CheckConstraint(
+            f"reason IS NULL OR char_length(reason) <= {CANCEL_REASON_MAX_LENGTH}",
+            name="reason_length",
+        ),
+        CheckConstraint(
+            "actor_id IS NOT NULL OR (action IN ('role.grant', 'role.revoke')"
+            " AND reason IS NOT NULL)",
+            name="actor_present",
+        ),
+        CheckConstraint("jsonb_typeof(detail) = 'object'", name="detail_object"),
+        Index("ix_admin_audit_created_at", "created_at"),
+        Index("ix_admin_audit_target", "target_type", "target_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    action: Mapped[str] = mapped_column(Text)
+    target_type: Mapped[str] = mapped_column(Text)
+    target_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    reason: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[dict[str, object]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
     )

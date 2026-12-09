@@ -5,7 +5,7 @@
     .venv\\Scripts\\python scripts\\seed_demo_rooms.py --apply    # creates missing rooms
 
 What it does
-* Inserts Boardroom, Collaboration Room and Huddle Room with fixed ids
+* Inserts Meeting Room, Workspace and Huddle Room with fixed ids
   (00000000-0000-4000-8000-000000000002 to ...0004, after the HQ room's ...0001).
 * Insert only. An existing room is never updated, deactivated or deleted, and the
   HQ room is never written at all. Running it again changes nothing.
@@ -26,6 +26,11 @@ Which database
   host or port override in its query. Anything else is refused before connecting.
 * Once connected: current_database() must be "booking", the server PostgreSQL 16,
   and the Alembic revision exactly 0008. Otherwise nothing is read further.
+  The development database stays at 0008 until its owner upgrades it; this pin moves
+  only then. (The test database is at head; the tests pass their own expectation.)
+* The rooms carry their corporate names (migration 0010). On a 0008 database the HQ
+  room is still "HQ Meeting Room", so they never clash with it; when the database is
+  later upgraded, 0010 finds them already named and leaves them unchanged.
 * Neon, Render, Supabase and port 5432 are refused by the rules above.
 
 Never printed: the URL or any part of it beyond the fixed host, port and database
@@ -54,7 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import NullPool  # noqa: E402
 
 from app.models import Room  # noqa: E402
-from app.rooms import HQ_ROOM_ID, HQ_ROOM_NAME  # noqa: E402
+from app.rooms import HQ_ROOM_ID, HQ_ROOM_NAME, HQ_ROOM_ORIGINAL_NAME  # noqa: E402
 from tests.db_safety import LOOPBACK, _endpoints  # noqa: E402
 
 EXIT_OK, EXIT_REFUSED, EXIT_CONFLICT, EXIT_ERROR, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
@@ -90,14 +95,14 @@ class DemoRoom:
 DEMO_ROOMS: tuple[DemoRoom, ...] = (
     DemoRoom(
         id=uuid.UUID("00000000-0000-4000-8000-000000000002"),
-        name="Boardroom",
+        name="Meeting Room",
         capacity=10,
         description="Large meeting table for leadership reviews and client meetings.",
         amenities=("display", "speakerphone", "video_conferencing", "wheelchair_access"),
     ),
     DemoRoom(
         id=uuid.UUID("00000000-0000-4000-8000-000000000003"),
-        name="Collaboration Room",
+        name="Workspace",
         capacity=6,
         description="Flexible room for team workshops and brainstorming.",
         amenities=("display", "video_conferencing", "whiteboard"),
@@ -113,7 +118,9 @@ DEMO_ROOMS: tuple[DemoRoom, ...] = (
 
 # The HQ room is never a demo room, by id or by name.
 assert all(r.id != HQ_ROOM_ID for r in DEMO_ROOMS)
-assert all(r.name.lower() != HQ_ROOM_NAME.lower() for r in DEMO_ROOMS)
+# Under either of its names: before 0010 (a 0008 database) and from 0010 on.
+_HQ_NAMES = (HQ_ROOM_NAME.lower(), HQ_ROOM_ORIGINAL_NAME.lower())
+assert all(r.name.lower() not in _HQ_NAMES for r in DEMO_ROOMS)
 
 
 class Refused(Exception):
@@ -302,7 +309,8 @@ async def run(
                 raise Refused(
                     "the HQ room is missing; this database is not as migration 0006 left it"
                 )
-            out(f"  PASS  {HQ_ROOM_NAME} present (never written by this script)")
+            # Not by name: it is "HQ Meeting Room" before 0010 and "Classroom" from 0010 on.
+            out("  PASS  the HQ room present (never written by this script)")
 
             outcomes = await plan(conn, rooms)
             for outcome in outcomes:
@@ -337,7 +345,7 @@ async def run(
     if apply:
         for room in missing:
             out(f"  {room.name}: created")
-        out(f"DONE  {len(missing)} room(s) created in one transaction. {HQ_ROOM_NAME} unchanged.")
+        out(f"DONE  {len(missing)} room(s) created in one transaction. The HQ room unchanged.")
     elif missing:
         out(
             "DRY RUN  nothing was written. "

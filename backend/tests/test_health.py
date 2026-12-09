@@ -11,7 +11,7 @@ async def test_health_reports_api_and_database(client: AsyncClient) -> None:
     response = await client.get("/api/v1/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "database": "ok"}
+    assert response.json() == {"status": "ok", "database": "ok", "calendar_sync": "off"}
 
 
 async def test_health_reports_unavailable_database() -> None:
@@ -31,4 +31,4 @@ async def test_health_reports_unavailable_database() -> None:
         await dead_engine.dispose()
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "database": "unavailable"}
+    assert response.json() == {"status": "ok", "database": "unavailable", "calendar_sync": "off"}

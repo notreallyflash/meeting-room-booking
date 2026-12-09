@@ -5,17 +5,38 @@
  */
 
 import { vi } from 'vitest'
-import type { Availability, Booking, Employee, Interval, Room, ScheduledBooking } from '../api/types'
+import type {
+  AdminBooking,
+  AdminRoom,
+  AuditEntry,
+  Availability,
+  Booking,
+  CalendarSyncStatus,
+  Employee,
+  Interval,
+  Room,
+  RoomUtilisation,
+  ScheduledBooking,
+} from '../api/types'
 
 export const LAYLA: Employee = {
   id: '11111111-1111-4111-8111-111111111111',
   full_name: 'Layla Test',
   email: 'layla@example.com',
+  role: 'employee',
 }
 export const OMAR: Employee = {
   id: '22222222-2222-4222-8222-222222222222',
   full_name: 'Omar Test',
   email: 'omar@example.com',
+  role: 'employee',
+}
+/** An Office Administrator. Start signed in with `api.state.employee = NOURA`. */
+export const NOURA: Employee = {
+  id: '55555555-5555-4555-8555-555555555555',
+  full_name: 'Noura Admin',
+  email: 'noura@example.com',
+  role: 'admin',
 }
 /** Both fake employees use this password. */
 export const PASSWORD = 'correct-horse-battery'
@@ -30,16 +51,16 @@ export const LINK_EXPIRED = 'This link has expired. Request a new link to finish
 /** The migration-seeded room every V1 booking belongs to: its real id, capacity unknown. */
 export const HQ_ROOM: Room = {
   id: '00000000-0000-4000-8000-000000000001',
-  name: 'HQ Meeting Room',
+  name: 'Classroom',
   capacity: null,
   description: null,
   amenities: [],
   is_active: true,
 }
 /** Extra rooms a test can add with `api.state.rooms.push(...)`. Only HQ exists by default. */
-export const BOARDROOM: Room = {
+export const MEETING_ROOM: Room = {
   id: 'b0a2d000-0000-4000-8000-000000000010',
-  name: 'Boardroom',
+  name: 'Meeting Room',
   capacity: 10,
   description: 'Large meeting table for leadership reviews and client meetings.',
   amenities: ['display', 'speakerphone', 'video_conferencing', 'wheelchair_access'],
@@ -62,6 +83,8 @@ interface StoredBooking extends Booking {
   booked_by: string
   /** The employee who made the booking. */
   owner: string
+  /** Set when an Office Administrator cancelled it: who. */
+  cancelled_by_name?: string | null
 }
 
 interface Call {
@@ -111,10 +134,21 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     nonWorkingDays: [] as string[],
     /** REGISTRATION_ENABLED on the server (off by default, as there). */
     registrationEnabled: false,
+    /**
+     * What Google Calendar sync answers for the next create, cancel or retry, as the
+     * server would ('disabled' is sync switched off, the server's default).
+     */
+    calendarSync: 'disabled' as CalendarSyncStatus,
     /** Every POST /auth/register body received. */
     registrationRequests: [] as { full_name: string; email: string }[],
     /** Accounts created through registration, with their passwords. */
     registered: [] as { employee: Employee; password: string }[],
+    /** The admin audit trail, newest first, as the fake records it. */
+    audit: [] as AuditEntry[],
+    /** What GET /admin/utilisation answers (the arithmetic is tested on the server). */
+    utilisation: [] as RoomUtilisation[],
+    /** How many /admin requests reached the fake as an administrator. */
+    adminRequests: 0,
   }
   /** Tokens of links that were "emailed" and not used yet. */
   const links = new Map<string, { full_name: string; email: string; expired?: boolean }>()
@@ -124,7 +158,9 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
 
   function addBooking(
     fields: Pick<Booking, 'title' | 'start_at' | 'end_at'> &
-      Partial<Pick<StoredBooking, 'description' | 'status' | 'booked_by' | 'room_id' | 'attendee_count'>> & {
+      Partial<
+        Pick<StoredBooking, 'description' | 'status' | 'booked_by' | 'room_id' | 'attendee_count' | 'calendar_sync'>
+      > & {
         mine?: boolean
       },
   ): StoredBooking {
@@ -143,6 +179,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
       // As on the server: without a room, the HQ room.
       room_id: fields.room_id ?? HQ_ROOM.id,
       attendee_count: fields.attendee_count ?? null,
+      calendar_sync: fields.calendar_sync ?? state.calendarSync,
       owner: owner.id,
       booked_by: fields.booked_by ?? owner.full_name,
     }
@@ -167,7 +204,179 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
       updated_at: booking.updated_at,
       room_id: booking.room_id,
       attendee_count: booking.attendee_count,
+      calendar_sync: booking.calendar_sync,
+      // As the server: always present on an own booking.
+      cancelled_by_office: booking.cancel_reason != null,
+      cancel_reason: booking.cancel_reason ?? null,
     }
+  }
+
+  // --- Office Administrator endpoints (backend/app/api/admin.py) ---------------------------
+
+  function employeeById(id: string): Employee {
+    const known = [LAYLA, OMAR, NOURA, ...state.registered.map((r) => r.employee)]
+    return known.find((e) => e.id === id) ?? LAYLA
+  }
+
+  function audit(action: string, targetType: AuditEntry['target_type'], targetId: string, reason: string | null, detail: Record<string, unknown> = {}) {
+    sequence += 1
+    state.audit.unshift({
+      id: `aaaaaaaa-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
+      created_at: NOW,
+      actor_name: state.employee.full_name,
+      action,
+      target_type: targetType,
+      target_id: targetId,
+      reason,
+      detail,
+    })
+  }
+
+  function adminRoom(room: Room): AdminRoom {
+    const now = Date.now()
+    const upcoming = state.bookings.filter(
+      (b) => b.room_id === room.id && b.status === 'confirmed' && Date.parse(b.end_at) > now,
+    ).length
+    return { ...room, upcoming_bookings: upcoming }
+  }
+
+  function adminBooking(booking: StoredBooking): AdminBooking {
+    const owner = employeeById(booking.owner)
+    return {
+      id: booking.id,
+      title: booking.title,
+      start_at: booking.start_at,
+      end_at: booking.end_at,
+      status: booking.status,
+      room_id: booking.room_id,
+      room_name: state.rooms.find((r) => r.id === booking.room_id)?.name ?? '?',
+      attendee_count: booking.attendee_count,
+      employee_id: owner.id,
+      employee_name: owner.full_name,
+      employee_email: owner.email,
+      created_at: booking.created_at,
+      cancelled_by_name: booking.cancelled_by_name ?? null,
+      cancel_reason: booking.cancel_reason ?? null,
+      calendar_sync: booking.calendar_sync ?? null,
+    }
+  }
+
+  function roomProblem(body: Partial<Room>, id: string | null): Response | null {
+    if (body.name !== undefined) {
+      const name = String(body.name).trim()
+      if (!name) return json(422, { detail: [{ msg: 'String should have at least 1 character' }] })
+      if (state.rooms.some((r) => r.id !== id && r.name.toLowerCase() === name.toLowerCase())) {
+        return json(409, { detail: 'A room with that name already exists.' })
+      }
+    }
+    if (body.capacity !== undefined && !(Number.isInteger(body.capacity) && body.capacity! >= 1 && body.capacity! <= 500)) {
+      return json(422, { detail: [{ msg: 'Input should be between 1 and 500' }] })
+    }
+    return null
+  }
+
+  function adminRoute(method: string, path: string, query: URLSearchParams, body: unknown): Response | null {
+    if (!path.startsWith('/admin/')) return null
+    if (state.employee.role !== 'admin') return json(403, { detail: 'Office Administrators only' })
+    state.adminRequests += 1
+    if (method === 'GET' && path === '/admin/rooms') {
+      const rooms = [...state.rooms].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+      return json(200, rooms.map(adminRoom))
+    }
+    if (method === 'POST' && path === '/admin/rooms') {
+      const input = body as Partial<Room>
+      const problem = roomProblem(input, null)
+      if (problem) return problem
+      sequence += 1
+      const room: Room = {
+        id: `cccccccc-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
+        name: String(input.name).trim(),
+        capacity: input.capacity ?? null,
+        description: input.description ?? null,
+        amenities: [...(input.amenities ?? [])].sort(),
+        is_active: true,
+      }
+      state.rooms.push(room)
+      audit('room.create', 'room', room.id, null, { name: room.name })
+      return json(201, adminRoom(room))
+    }
+    const roomMatch = path.match(/^\/admin\/rooms\/([0-9a-f-]+)(\/(?:de)?activate)?$/)
+    if (roomMatch) {
+      const room = state.rooms.find((r) => r.id === roomMatch[1])
+      if (!room) return json(404, { detail: 'Room not found.' })
+      const reason = ((body as { reason?: string | null } | undefined)?.reason ?? null) || null
+      if (method === 'PATCH' && !roomMatch[2]) {
+        const input = body as Partial<Room>
+        const problem = roomProblem(input, room.id)
+        if (problem) return problem
+        const changed: Record<string, unknown> = {}
+        for (const key of ['name', 'capacity', 'description', 'amenities'] as const) {
+          if (input[key] !== undefined && JSON.stringify(input[key]) !== JSON.stringify(room[key])) {
+            changed[key] = { from: room[key], to: input[key] }
+            Object.assign(room, { [key]: key === 'name' ? String(input[key]).trim() : input[key] })
+          }
+        }
+        if (Object.keys(changed).length > 0) audit('room.update', 'room', room.id, null, changed)
+        return json(200, adminRoom(room))
+      }
+      if (method === 'POST' && roomMatch[2]) {
+        const active = roomMatch[2] === '/activate'
+        if (!active && room.id === HQ_ROOM.id) {
+          return json(409, { detail: 'The original room cannot be deactivated.' })
+        }
+        if (room.is_active !== active) {
+          room.is_active = active
+          audit(active ? 'room.activate' : 'room.deactivate', 'room', room.id, reason)
+        }
+        return json(200, adminRoom(room))
+      }
+    }
+    if (method === 'GET' && path === '/admin/bookings') {
+      const from = query.get('from')
+      const to = query.get('to')
+      const search = (query.get('search') ?? '').toLowerCase()
+      const limit = Number(query.get('limit') ?? 50)
+      const offset = Number(query.get('offset') ?? 0)
+      const all = state.bookings
+        .map(adminBooking)
+        .filter((b) => !from || b.start_at.slice(0, 10) >= from)
+        .filter((b) => !to || b.start_at.slice(0, 10) <= to)
+        .filter((b) => !query.get('room_id') || b.room_id === query.get('room_id'))
+        .filter((b) => !query.get('status') || b.status === query.get('status'))
+        .filter(
+          (b) =>
+            !search ||
+            [b.title, b.employee_name, b.employee_email].some((text) => text.toLowerCase().includes(search)),
+        )
+        .sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at))
+      return json(200, { total: all.length, bookings: all.slice(offset, offset + limit) })
+    }
+    const cancelMatch = path.match(/^\/admin\/bookings\/([0-9a-f-]+)\/cancel$/)
+    if (method === 'POST' && cancelMatch) {
+      const reason = String((body as { reason?: string }).reason ?? '').trim()
+      if (reason.length < 3 || reason.length > 300) {
+        return json(422, { detail: [{ msg: 'String should have at least 3 characters' }] })
+      }
+      const booking = state.bookings.find((b) => b.id === cancelMatch[1])
+      if (!booking) return json(404, { detail: 'Booking not found.' })
+      if (booking.status === 'cancelled') return json(409, { detail: 'This booking is already cancelled.' })
+      if (Date.parse(booking.end_at) <= Date.now()) {
+        return json(409, { detail: 'This booking has already ended and cannot be cancelled.' })
+      }
+      booking.status = 'cancelled'
+      booking.cancel_reason = reason
+      booking.cancelled_by_name = state.employee.full_name
+      booking.calendar_sync = state.calendarSync
+      audit('booking.cancel', 'booking', booking.id, reason)
+      return json(200, { id: booking.id, status: 'cancelled', cancel_reason: reason, calendar_sync: state.calendarSync })
+    }
+    if (method === 'GET' && path === '/admin/utilisation') {
+      return json(200, state.utilisation)
+    }
+    if (method === 'GET' && path === '/admin/audit') {
+      return json(200, state.audit.slice(0, Number(query.get('limit') ?? 50)))
+    }
+    return json(404, { detail: 'Not Found' })
   }
 
   /** Overlaps are per room: the same time in two rooms is fine. */
@@ -273,6 +482,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
         id: `33333333-3333-4333-8333-${String(sequence).padStart(12, '0')}`,
         full_name: link.full_name,
         email: link.email,
+        role: 'employee',
       }
       state.registered.push({ employee, password })
       return json(201, { detail: 'Your account is ready. You can now sign in.' })
@@ -280,7 +490,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     if (method === 'POST' && path === '/auth/login') {
       const { email, password } = body as { email: string; password: string }
       const accounts = [
-        ...[LAYLA, OMAR].map((employee) => ({ employee, password: PASSWORD })),
+        ...[LAYLA, OMAR, NOURA].map((employee) => ({ employee, password: PASSWORD })),
         ...state.registered,
       ]
       const account = accounts.find((a) => a.employee.email === email.toLowerCase())
@@ -299,6 +509,8 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     if (!state.loggedIn) return json(401, { detail: 'Not authenticated' })
 
     if (method === 'GET' && path === '/auth/me') return json(200, state.employee)
+    const admin = adminRoute(method, path, query, body)
+    if (admin) return admin
     if (method === 'GET' && path === '/rooms') {
       const listed = state.rooms
         .filter((room) => room.is_active)
@@ -309,7 +521,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
       const day = query.get('date') ?? ''
       const roomId = query.get('room_id')
       // Without room_id: the HQ room under the configured ROOM_NAME, as in V1.
-      if (roomId === null) return json(200, availability(day, HQ_ROOM, 'HQ Meeting Room'))
+      if (roomId === null) return json(200, availability(day, HQ_ROOM, 'Classroom'))
       const room = activeRoom(roomId)
       if (!room) return json(404, { detail: 'Room not found.' })
       return json(200, availability(day, room, room.name))
@@ -385,8 +597,16 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
           }
           booking.status = 'cancelled'
         }
+        booking.calendar_sync = state.calendarSync
         return json(200, publicBooking(booking))
       }
+    }
+    const retry = path.match(/^\/bookings\/([0-9a-f-]+)\/calendar-sync$/)
+    if (retry && method === 'POST') {
+      const booking = state.bookings.find((b) => b.id === retry[1] && isMine(b))
+      if (!booking) return json(404, { detail: 'Booking not found' })
+      booking.calendar_sync = state.calendarSync
+      return json(200, publicBooking(booking))
     }
     return json(404, { detail: 'Not Found' })
   }

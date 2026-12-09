@@ -14,7 +14,7 @@ import {
   mediaMatches,
   pageScrolls,
 } from './browserBehaviour'
-import { at, BOARDROOM, createFakeApi, HQ_ROOM, NOW, OMAR, TODAY, type FakeApi } from './fakeApi'
+import { at, MEETING_ROOM, createFakeApi, HQ_ROOM, NOW, OMAR, TODAY, type FakeApi } from './fakeApi'
 import { renderApp } from './renderApp'
 
 /**
@@ -130,8 +130,8 @@ describe('focus after a dialog closes, when its opener is gone', () => {
     const { user } = renderApp('/')
     await scheduleLoaded()
 
-    await user.click(screen.getByRole('button', { name: `Book HQ Meeting Room from 11:00, ${SUNDAY}` }))
-    const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
+    await user.click(screen.getByRole('button', { name: `Book Classroom from 11:00, ${SUNDAY}` }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Book Classroom' }))
     await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('11:00'))
     await user.type(dialog.getByLabelText('Title'), 'Planning')
     await user.click(dialog.getByRole('button', { name: 'Book room' }))
@@ -153,7 +153,7 @@ describe('focus after a dialog closes, when its opener is gone', () => {
     await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
     await user.click(dialog.getByRole('button', { name: 'Yes, cancel booking' }))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: `Book HQ Meeting Room from 14:00, ${SUNDAY}` })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: `Book Classroom from 14:00, ${SUNDAY}` })).toHaveFocus())
     expect(document.body).not.toHaveFocus()
   })
 
@@ -163,12 +163,12 @@ describe('focus after a dialog closes, when its opener is gone', () => {
     const { user } = renderApp('/')
     await scheduleLoaded()
 
-    await user.click(screen.getByRole('button', { name: 'HQ Meeting Room details' }))
-    await user.click(within(await screen.findByRole('dialog', { name: 'HQ Meeting Room' })).getByRole('button', { name: 'Book' }))
-    const dialog = within(await screen.findByRole('dialog', { name: 'Book HQ Meeting Room' }))
+    await user.click(screen.getByRole('button', { name: 'Classroom details' }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Classroom' })).getByRole('button', { name: 'Book' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Book Classroom' }))
     await user.click(dialog.getByRole('button', { name: 'Close' }))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'HQ Meeting Room details' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Classroom details' })).toHaveFocus())
   })
 
   test('Show week moves focus to the Week view’s room button', async () => {
@@ -176,10 +176,10 @@ describe('focus after a dialog closes, when its opener is gone', () => {
     const { user } = renderApp('/')
     await scheduleLoaded()
 
-    await user.click(screen.getByRole('button', { name: 'HQ Meeting Room details' }))
-    await user.click(within(await screen.findByRole('dialog', { name: 'HQ Meeting Room' })).getByRole('button', { name: 'Show week' }))
+    await user.click(screen.getByRole('button', { name: 'Classroom details' }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Classroom' })).getByRole('button', { name: 'Show week' }))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Room: HQ Meeting Room. Change room' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Room: Classroom. Change room' })).toHaveFocus())
     expect(location()).toBe(`/?room=${HQ_ROOM.id}&view=week`)
   })
 
@@ -188,12 +188,12 @@ describe('focus after a dialog closes, when its opener is gone', () => {
     createFakeApi()
     renderApp('/')
     await scheduleLoaded()
-    const first = screen.getByRole('button', { name: `Book HQ Meeting Room from 09:00, ${SUNDAY}` })
+    const first = screen.getByRole('button', { name: `Book Classroom from 09:00, ${SUNDAY}` })
     act(() => first.focus())
 
     act(() => tick.tick(31 * 60_000)) // 09:31: the 09:00 slot can no longer be booked
-    await waitFor(() => expect(screen.getByRole('button', { name: `Book HQ Meeting Room from 10:00, ${SUNDAY}` })).toHaveFocus())
-    expect(screen.queryByRole('button', { name: `Book HQ Meeting Room from 09:00, ${SUNDAY}` })).toBeNull()
+    await waitFor(() => expect(screen.getByRole('button', { name: `Book Classroom from 10:00, ${SUNDAY}` })).toHaveFocus())
+    expect(screen.queryByRole('button', { name: `Book Classroom from 09:00, ${SUNDAY}` })).toBeNull()
   })
 })
 
@@ -349,7 +349,7 @@ test('an overnight booking outside office hours on two days of a week is listed 
 
 describe('phone layout', () => {
   function withTwoRooms(api: FakeApi) {
-    api.state.rooms.push({ ...BOARDROOM })
+    api.state.rooms.push({ ...MEETING_ROOM })
   }
 
   test('"Show all times" and "Show earlier today" start collapsed again on another day or room', { timeout: SLOW }, async () => {
@@ -358,7 +358,7 @@ describe('phone layout', () => {
     withTwoRooms(api)
     // Something has already ended in each room by 09:00, so each has "Show earlier today".
     api.addBooking({ title: 'Early call', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '08:30'), mine: false })
-    api.addBooking({ title: 'Breakfast', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '08:30'), mine: false, room_id: BOARDROOM.id })
+    api.addBooking({ title: 'Breakfast', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '08:30'), mine: false, room_id: MEETING_ROOM.id })
     const { user } = renderApp(`/?room=${HQ_ROOM.id}`)
     await screen.findByRole('heading', { name: "Today's schedule" })
 
@@ -369,10 +369,10 @@ describe('phone layout', () => {
     expect(screen.getByRole('button', { name: 'Hide earlier today' })).toHaveAttribute('aria-expanded', 'true')
 
     // Another room.
-    await user.click(screen.getByRole('button', { name: /^Room: HQ Meeting Room/ }))
-    await user.click(within(await screen.findByRole('dialog', { name: 'Choose a room' })).getByRole('radio', { name: /Boardroom/ }))
+    await user.click(screen.getByRole('button', { name: /^Room: Classroom/ }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Choose a room' })).getByRole('radio', { name: /Meeting Room/ }))
     await user.click(screen.getByRole('button', { name: 'Show this room' }))
-    expect(await screen.findByRole('button', { name: /^Room: Boardroom/ })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Room: Meeting Room/ })).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: /^Show earlier today/ })).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByRole('button', { name: /^Show all \d+ times$/ })).toHaveAttribute('aria-expanded', 'false')
 
@@ -482,16 +482,16 @@ test('Escape closes the room details popover from its button too', async () => {
   createFakeApi()
   const { user } = renderApp('/')
   await scheduleLoaded()
-  const trigger = screen.getByRole('button', { name: 'HQ Meeting Room details' })
+  const trigger = screen.getByRole('button', { name: 'Classroom details' })
   await user.click(trigger)
-  await screen.findByRole('dialog', { name: 'HQ Meeting Room' })
+  await screen.findByRole('dialog', { name: 'Classroom' })
 
   await user.keyboard('{Shift>}{Tab}{/Shift}') // back to the button: the popover stays open
   expect(trigger).toHaveFocus()
-  expect(screen.getByRole('dialog', { name: 'HQ Meeting Room' })).toBeInTheDocument()
+  expect(screen.getByRole('dialog', { name: 'Classroom' })).toBeInTheDocument()
 
   await user.keyboard('{Escape}')
-  expect(screen.queryByRole('dialog', { name: 'HQ Meeting Room' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Classroom' })).toBeNull()
   expect(trigger).toHaveFocus()
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
 })
@@ -518,8 +518,8 @@ describe('phone agenda times', () => {
 
     // Display only: the half hour already under way is not offered.
     const times = within(screen.getByRole('list', { name: 'Available times' })).getAllByRole('button')
-    expect(times[0]).toHaveAccessibleName('Book HQ Meeting Room from 09:30')
-    expect(screen.queryByRole('button', { name: 'Book HQ Meeting Room from 09:00' })).not.toBeInTheDocument()
+    expect(times[0]).toHaveAccessibleName('Book Classroom from 09:30')
+    expect(screen.queryByRole('button', { name: 'Book Classroom from 09:00' })).not.toBeInTheDocument()
   })
 
   test('next to a booking in progress, the free time after it keeps its own start', async () => {

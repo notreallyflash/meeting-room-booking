@@ -262,16 +262,26 @@ class Settings(BaseSettings):
     # Brevo transactional email API key (MAIL_PROVIDER=brevo only). A secret.
     brevo_api_key: SecretStr | None = Field(default=None, min_length=1)
 
-    # --- Google Calendar sync (demo only; README, "Google Calendar") -----------
+    # --- Google Calendar sync (design G1.5; README, "Google Calendar") ----------
     # All three, or none. Unset (the default): nothing is sent to Google, and booking
-    # responses say calendar_sync "disabled". Sync failures are not stored, so
-    # this is for the local demo, not for production.
+    # responses say calendar_sync "disabled". Set: sync state is stored per booking
+    # and retried by the background worker (app.calendar_sync).
     # The ID of the dedicated calendar, from its Google Calendar settings.
     google_calendar_id: OptionalText = None
     # Google's OAuth client file (type "Desktop app"). Must be outside the repository.
     google_oauth_client_file: Path | None = None
     # Written to the local .env by scripts/google_connect.py. A secret.
     google_oauth_refresh_token: SecretStr | None = Field(default=None, min_length=1)
+    # F3: how long, after a create whose outcome is unknown, a cancelled booking's
+    # deletion is checked again for an event Google committed late. A heuristic (Google
+    # documents no maximum); see README, "Late events".
+    google_calendar_verify_minutes: int = Field(default=15, ge=5, le=1440)
+    # Events deleted by hand (F2). How often each upcoming confirmed booking's event is
+    # checked to still exist (0: never; a re-sync still finds a deletion), and whether a
+    # deleted event is restored under its own id. Restoring is off until it has been
+    # verified against the real Google API (README, "Events deleted by hand").
+    google_calendar_check_minutes: int = Field(default=60, ge=0, le=10080)
+    google_calendar_restore_deleted: bool = False
 
     # --- Hosting --------------------------------------------------------
     # Folder holding the built frontend (frontend/dist). When set, the API also

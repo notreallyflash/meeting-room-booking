@@ -2,9 +2,9 @@ import { expect, test } from 'vitest'
 import type { Room } from '../api/types'
 import { amenityLabel, capacityLabel, peopleLabel, roomNameFor, UNLISTED_ROOM } from './rooms'
 
-const BOARDROOM: Room = {
+const MEETING_ROOM: Room = {
   id: 'b0000000-0000-4000-8000-000000000001',
-  name: 'Boardroom',
+  name: 'Meeting Room',
   capacity: 10,
   description: null,
   amenities: ['display'],
@@ -33,8 +33,8 @@ test('people are counted in words', () => {
 })
 
 test('a booking’s room name comes from the room list, with a fallback for unlisted rooms', () => {
-  expect(roomNameFor([BOARDROOM], BOARDROOM.id)).toBe('Boardroom')
-  expect(roomNameFor([BOARDROOM], 'c0000000-0000-4000-8000-000000000099')).toBe(UNLISTED_ROOM)
-  expect(roomNameFor(undefined, BOARDROOM.id)).toBeUndefined() // not loaded yet
-  expect(roomNameFor([BOARDROOM], undefined)).toBeUndefined()
+  expect(roomNameFor([MEETING_ROOM], MEETING_ROOM.id)).toBe('Meeting Room')
+  expect(roomNameFor([MEETING_ROOM], 'c0000000-0000-4000-8000-000000000099')).toBe(UNLISTED_ROOM)
+  expect(roomNameFor(undefined, MEETING_ROOM.id)).toBeUndefined() // not loaded yet
+  expect(roomNameFor([MEETING_ROOM], undefined)).toBeUndefined()
 })

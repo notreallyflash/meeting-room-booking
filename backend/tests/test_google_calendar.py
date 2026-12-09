@@ -1,15 +1,22 @@
-"""Google Calendar sync (demo design G1) against a scripted fake of Google's HTTPS hosts.
+"""Google Calendar API calls against a scripted fake of Google's HTTPS hosts.
+
+Each call reports an Outcome; these tests show it as "synced" or "failed" (and check
+whether a failure is marked permanent). Storing, retrying and leasing are tested in
+test_calendar_sync_state.py.
 
 No test here reaches Google: the `google` fixture replaces app.google_calendar._https,
 and the one test of _https itself replaces http.client.HTTPSConnection.
 """
 
+import asyncio
 import http.client
 import json
 import logging
 import re
 import ssl
 import sys
+import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +35,7 @@ from app.google_calendar import (
     CalendarSyncOff,
     EventDetails,
     GoogleCalendarSync,
+    Outcome,
     event_id,
     get_calendar_sync,
     load_oauth_client,
@@ -129,6 +137,10 @@ def sync(client_file: Path) -> GoogleCalendarSync:
     return GoogleCalendarSync(make_settings(**google_settings(client_file)))
 
 
+def shown(outcome: Outcome) -> str:
+    return "synced" if outcome.ok else "failed"
+
+
 # --- Event ids ------------------------------------------------------------------------
 
 
@@ -146,7 +158,7 @@ async def test_an_event_is_created_with_a_fresh_access_token(
 ) -> None:
     google.reply(TOKEN_OK, (200, event()))
 
-    assert await sync.ensure_event(DETAILS) == "synced"
+    assert shown(await sync.ensure_event(DETAILS)) == "synced"
 
     token_request, insert = google.calls
     assert (token_request.host, token_request.method, token_request.path) == (
@@ -191,7 +203,10 @@ async def test_a_duplicate_create_counts_only_for_this_bookings_live_event(
 ) -> None:
     google.reply(TOKEN_OK, google_error(409, "duplicate"), (200, existing))
 
-    assert await sync.ensure_event(DETAILS) == expected
+    outcome = await sync.ensure_event(DETAILS)
+    assert shown(outcome) == expected
+    # Retrying cannot fix someone else's event or one deleted by hand.
+    assert outcome.permanent == (expected == "failed")
 
     read = google.calls[2]
     assert (read.method, read.path) == ("GET", f"{EVENTS_PATH}/{EVENT_ID}")
@@ -203,17 +218,76 @@ async def test_a_duplicate_create_fails_when_the_existing_event_cannot_be_read(
 ) -> None:
     google.reply(TOKEN_OK, google_error(409, "duplicate"), google_error(500, "backendError"))
 
-    assert await sync.ensure_event(DETAILS) == "failed"
+    outcome = await sync.ensure_event(DETAILS)
+    assert shown(outcome) == "failed"
+    assert not outcome.permanent
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
-async def test_a_refused_create_is_reported_as_failed(
-    sync: GoogleCalendarSync, google: FakeGoogle, status: int
+@pytest.mark.parametrize(
+    ("status", "reason", "permanent"),
+    [
+        (400, "badRequest", True),
+        (403, "forbidden", True),
+        (404, "notFound", True),
+        (403, "rateLimitExceeded", False),
+        (403, "userRateLimitExceeded", False),
+        (429, "rateLimitExceeded", False),
+        (500, "backendError", False),
+        (503, "backendError", False),
+    ],
+)
+async def test_a_refused_create_fails_and_says_whether_retrying_can_help(
+    sync: GoogleCalendarSync, google: FakeGoogle, status: int, reason: str, permanent: bool
 ) -> None:
-    google.reply(TOKEN_OK, google_error(status, "rateLimitExceeded"))
+    google.reply(TOKEN_OK, google_error(status, reason))
 
-    assert await sync.ensure_event(DETAILS) == "failed"
+    outcome = await sync.ensure_event(DETAILS)
+    assert shown(outcome) == "failed"
+    assert outcome.permanent is permanent
     assert len(google.calls) == 2
+
+
+async def test_an_access_token_is_reused_until_shortly_before_it_expires(
+    sync: GoogleCalendarSync, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(google_calendar.time, "monotonic", lambda: clock[0])
+    google.reply(TOKEN_OK, (200, event()), (204, b""))
+    assert shown(await sync.ensure_event(DETAILS)) == "synced"
+    assert shown(await sync.remove_event(BOOKING_ID)) == "synced"
+    assert [c.host for c in google.calls].count("oauth2.googleapis.com") == 1
+
+    # 3599 s lifetime, 120 s margin: at 3480 s it is still used, at 3481 s it is not.
+    clock[0] += 3599 - google_calendar.TOKEN_EXPIRY_MARGIN_SECONDS
+    google.reply(TOKEN_OK, (204, b""))
+    assert shown(await sync.remove_event(BOOKING_ID)) == "synced"
+    assert [c.host for c in google.calls].count("oauth2.googleapis.com") == 2
+
+
+async def test_a_401_drops_the_cached_token_and_tries_once_more(
+    sync: GoogleCalendarSync, google: FakeGoogle
+) -> None:
+    google.reply(TOKEN_OK, (200, event()))
+    await sync.ensure_event(DETAILS)  # caches the token
+    google.reply(google_error(401, "authError"), TOKEN_OK, (204, b""))
+
+    assert shown(await sync.remove_event(BOOKING_ID)) == "synced"
+    assert [(c.host, c.method) for c in google.calls[2:]] == [
+        ("www.googleapis.com", "DELETE"),
+        ("oauth2.googleapis.com", "POST"),
+        ("www.googleapis.com", "DELETE"),
+    ]
+
+
+async def test_a_second_401_is_a_retryable_failure_not_a_loop(
+    sync: GoogleCalendarSync, google: FakeGoogle
+) -> None:
+    google.reply(TOKEN_OK, google_error(401, "authError"), TOKEN_OK, google_error(401, "authError"))
+
+    outcome = await sync.remove_event(BOOKING_ID)
+    assert shown(outcome) == "failed"
+    assert not outcome.permanent
+    assert len(google.calls) == 4
 
 
 async def test_an_expired_refresh_token_fails_and_the_log_says_how_to_fix_it(
@@ -222,7 +296,9 @@ async def test_an_expired_refresh_token_fails_and_the_log_says_how_to_fix_it(
     google.reply((400, {"error": "invalid_grant", "error_description": "Token expired"}))
 
     with caplog.at_level(logging.INFO, logger="uvicorn.error"):
-        assert await sync.ensure_event(DETAILS) == "failed"
+        outcome = await sync.ensure_event(DETAILS)
+    assert shown(outcome) == "failed"
+    assert not outcome.permanent  # someone may reconnect; the retries then succeed
 
     assert "invalid_grant" in caplog.text
     assert "scripts/google_connect.py" in caplog.text
@@ -242,10 +318,12 @@ async def test_network_failures_are_reported_not_raised(
     sync: GoogleCalendarSync, google: FakeGoogle, error: Exception
 ) -> None:
     google.reply(error)
-    assert await sync.ensure_event(DETAILS) == "failed"
+    outcome = await sync.ensure_event(DETAILS)
+    assert (shown(outcome), outcome.permanent) == ("failed", False)
 
     google.reply(TOKEN_OK, error)
-    assert await sync.remove_event(BOOKING_ID) == "failed"
+    outcome = await sync.remove_event(BOOKING_ID)
+    assert (shown(outcome), outcome.permanent) == ("failed", False)
 
 
 # --- Deleting events ------------------------------------------------------------------
@@ -266,7 +344,7 @@ async def test_deleting_an_event_is_idempotent(
 ) -> None:
     google.reply(TOKEN_OK, reply)
 
-    assert await sync.remove_event(BOOKING_ID) == expected
+    assert shown(await sync.remove_event(BOOKING_ID)) == expected
 
     delete = google.calls[1]
     assert (delete.method, delete.path) == ("DELETE", f"{EVENTS_PATH}/{EVENT_ID}")
@@ -281,7 +359,7 @@ async def test_a_missing_event_counts_as_deleted_only_if_the_calendar_is_readabl
     that cannot be reached; only the first means the event is gone."""
     google.reply(TOKEN_OK, google_error(404, "notFound"), (calendar_status, {"items": []}))
 
-    assert await sync.remove_event(BOOKING_ID) == expected
+    assert shown(await sync.remove_event(BOOKING_ID)) == expected
 
     check = google.calls[2]
     assert (check.method, check.path) == ("GET", f"{EVENTS_PATH}?maxResults=1")
@@ -297,8 +375,10 @@ async def test_tokens_secrets_and_event_content_never_reach_the_log(
     with caplog.at_level(logging.DEBUG):
         google.reply(TOKEN_OK, (200, event()))
         await sync.ensure_event(DETAILS)
-        google.reply(TOKEN_OK, (500, {"error": {"message": echo, "errors": [{"reason": echo}]}}))
+        # The token is cached now: the next call goes straight to the API.
+        google.reply((500, {"error": {"message": echo, "errors": [{"reason": echo}]}}))
         await sync.ensure_event(DETAILS)
+        google_calendar.TOKEN_CACHE.clear()
         google.reply((400, {"error": "invalid_grant", "error_description": echo}))
         await sync.remove_event(BOOKING_ID)
 
@@ -314,8 +394,9 @@ async def test_with_sync_off_nothing_is_sent(google: FakeGoogle) -> None:
     off = get_calendar_sync(make_settings())
 
     assert isinstance(off, CalendarSyncOff)
-    assert await off.ensure_event(DETAILS) == "disabled"
-    assert await off.remove_event(BOOKING_ID) == "disabled"
+    assert not off.enabled
+    assert (await off.ensure_event(DETAILS)).reason == "disabled"
+    assert (await off.remove_event(BOOKING_ID)).reason == "disabled"
     assert google.calls == []
 
 
@@ -431,7 +512,11 @@ def test_requests_go_over_verified_tls_to_the_named_host(monkeypatch: pytest.Mon
         def __init__(self, host: str, timeout: float, context: ssl.SSLContext) -> None:
             seen.update(host=host, timeout=timeout, context=context)
 
+        def connect(self) -> None:
+            seen["connected"] = True
+
         def request(self, method: str, path: str, body: bytes | None, headers: dict) -> None:
+            assert seen.get("connected"), "connects before sending (F3)"
             seen.update(method=method, path=path)
 
         def getresponse(self) -> Response:
@@ -452,3 +537,78 @@ def test_requests_go_over_verified_tls_to_the_named_host(monkeypatch: pytest.Mon
     assert seen["timeout"] == google_calendar.HTTP_TIMEOUT_SECONDS
     assert seen["read_limit"] == google_calendar.REPLY_MAX_BYTES
     assert seen["closed"] is True
+
+
+# --- Access token refresh under concurrency ---------------------------------------------
+
+
+async def test_concurrent_attempts_share_one_token_refresh(
+    sync: GoogleCalendarSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Eight attempts start with no cached token (a worker batch): one refresh, and the
+    others wait for it instead of each asking Google for its own token."""
+    refreshes: list[float] = []
+    counting = threading.Lock()
+
+    def fake(
+        host: str, method: str, path: str, *, body: bytes | None, headers: dict[str, str]
+    ) -> tuple[int, bytes]:
+        if host == google_calendar.TOKEN_HOST:
+            with counting:
+                refreshes.append(time.monotonic())
+            time.sleep(0.2)  # slow enough for every attempt to arrive meanwhile
+            return 200, json.dumps(TOKEN_OK[1]).encode()
+        assert headers["Authorization"] == f"Bearer {ACCESS_TOKEN}"
+        return 204, b""
+
+    monkeypatch.setattr(google_calendar, "_https", fake)
+    outcomes = await asyncio.gather(*(sync.remove_event(uuid.uuid4()) for _ in range(8)))
+
+    assert [shown(outcome) for outcome in outcomes] == ["synced"] * 8
+    assert len(refreshes) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [(400, {"error": "invalid_grant"}), OSError("connection reset")],
+    ids=["refused", "network"],
+)
+async def test_a_failed_refresh_leaves_the_lock_free_for_the_next_attempt(
+    sync: GoogleCalendarSync, google: FakeGoogle, failure: object
+) -> None:
+    google.reply(failure)
+    outcome = await sync.remove_event(BOOKING_ID)
+    assert shown(outcome) == "failed" and not outcome.permanent
+
+    google.reply(TOKEN_OK, (204, b""))
+    assert shown(await sync.remove_event(BOOKING_ID)) == "synced"
+    assert [c.host for c in google.calls].count("oauth2.googleapis.com") == 2
+
+
+async def test_waiting_for_a_stuck_refresh_is_bounded_and_retryable(
+    sync: GoogleCalendarSync, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(google_calendar, "REFRESH_WAIT_SECONDS", 0.05)
+    lock = google_calendar.TOKEN_CACHE.refresh_lock(sync._cache_key())
+    assert lock.acquire(timeout=1)  # another thread's refresh that never ends
+    try:
+        outcome = await sync.remove_event(BOOKING_ID)
+    finally:
+        lock.release()
+
+    assert shown(outcome) == "failed" and not outcome.permanent
+    assert outcome.reason == "timed out waiting for another access token refresh"
+    assert google.calls == []  # nothing was sent
+
+
+def test_a_401_for_an_old_token_does_not_drop_a_newer_one() -> None:
+    """Two attempts got 401 with the same old token; the first already refreshed. The
+    second's drop must not throw the new token away (and cause another refresh)."""
+    cache = google_calendar._TokenCache()
+    cache.put("key", "new-token", 3599)
+
+    cache.drop("key", "old-token")
+    assert cache.get("key") == "new-token"
+
+    cache.drop("key", "new-token")
+    assert cache.get("key") is None

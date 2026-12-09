@@ -30,28 +30,39 @@ from seed_demo_rooms import (  # noqa: E402
     check_target_url,
 )
 
+from tests.conftest import HEAD_REVISION  # noqa: E402
+
 SECRET = "pw-marker-7f3a"  # must never appear in any message
+# Head of the migrations, where the disposable test database is. The script's LOCAL pin
+# is a different target: the development database on 5433, which stays at 0008.
+TEST_DB_REVISION = HEAD_REVISION
 GOOD_URL = f"postgresql+asyncpg://booking:{SECRET}@127.0.0.1:5433/booking"
-BOARDROOM, COLLABORATION, HUDDLE = DEMO_ROOMS
+MEETING_ROOM, WORKSPACE, HUDDLE = DEMO_ROOMS
 
 
 # --- The demo rooms themselves -----------------------------------------------------------
 
 
+def test_the_local_target_is_the_development_database_still_at_0008() -> None:
+    # Moves only when the owner upgrades that database; never with the test database.
+    assert LOCAL == Expected("127.0.0.1", 5433, "booking", 16, "0008")
+    assert LOCAL.revision != TEST_DB_REVISION
+
+
 def test_demo_rooms_are_the_approved_rooms_with_fixed_ids() -> None:
     assert [(str(r.id), r.name, r.capacity) for r in DEMO_ROOMS] == [
-        ("00000000-0000-4000-8000-000000000002", "Boardroom", 10),
-        ("00000000-0000-4000-8000-000000000003", "Collaboration Room", 6),
+        ("00000000-0000-4000-8000-000000000002", "Meeting Room", 10),
+        ("00000000-0000-4000-8000-000000000003", "Workspace", 6),
         ("00000000-0000-4000-8000-000000000004", "Huddle Room", 4),
     ]
     assert str(HQ_ROOM_ID) == "00000000-0000-4000-8000-000000000001"  # the convention followed
-    assert BOARDROOM.amenities == (
+    assert MEETING_ROOM.amenities == (
         "display",
         "speakerphone",
         "video_conferencing",
         "wheelchair_access",
     )
-    assert COLLABORATION.amenities == ("display", "video_conferencing", "whiteboard")
+    assert WORKSPACE.amenities == ("display", "video_conferencing", "whiteboard")
     assert HUDDLE.amenities == ("display", "whiteboard")
 
 
@@ -130,6 +141,7 @@ def test_postgresql_16_at_revision_0008_is_accepted() -> None:
         (ServerState("booking", "18.7", 180007, ("0008",)), "PostgreSQL 18.7"),
         (ServerState("booking", "16.16", 160016, ("0007",)), "Alembic revision is 0007"),
         (ServerState("booking", "16.16", 160016, ("0009",)), "Alembic revision is 0009"),
+        (ServerState("booking", "16.16", 160016, ("0010",)), "Alembic revision is 0010"),
         (ServerState("booking", "16.16", 160016, ()), "Alembic revision is none"),
         (
             ServerState("booking", "16.16", 160016, ("0008", "0007")),
@@ -194,7 +206,8 @@ async def expected(engine: AsyncEngine) -> Expected:
         database = await conn.scalar(text("SELECT current_database()"))
         version_num = int(await conn.scalar(text("SHOW server_version_num")))
     assert database.endswith("_test")
-    return Expected("127.0.0.1", 5433, database, version_num // 10000, "0008")
+    # The test database is at head; the development database's pin is LOCAL's own.
+    return Expected("127.0.0.1", 5433, database, version_num // 10000, TEST_DB_REVISION)
 
 
 async def rows(engine: AsyncEngine) -> dict[uuid.UUID, tuple]:
@@ -275,7 +288,7 @@ async def test_the_first_apply_creates_exactly_the_three_rooms(
     for room in DEMO_ROOMS:
         assert found[room.id][:6] == demo_values(room)
         assert f"  {room.name}: created" in lines
-    assert lines[-1] == "DONE  3 room(s) created in one transaction. HQ Meeting Room unchanged."
+    assert lines[-1] == "DONE  3 room(s) created in one transaction. The HQ room unchanged."
 
 
 async def test_a_second_apply_creates_nothing_and_changes_nothing(
@@ -292,14 +305,16 @@ async def test_a_second_apply_creates_nothing_and_changes_nothing(
     assert [line for line in lines if "exists, matches" in line] == [
         f"  {room.name} ({room.id}): exists, matches" for room in DEMO_ROOMS
     ]
-    assert lines[-1] == "DONE  0 room(s) created in one transaction. HQ Meeting Room unchanged."
+    assert lines[-1] == "DONE  0 room(s) created in one transaction. The HQ room unchanged."
 
 
 async def test_existing_rooms_that_differ_are_reported_and_left_unchanged(
     engine: AsyncEngine, expected: Expected, hq_untouched: None
 ) -> None:
-    # Boardroom at its fixed id, with other details; a "huddle room" under another id.
-    await add_room(engine, id=BOARDROOM.id, name="Boardroom", capacity=12, amenities=["display"])
+    # Meeting Room at its fixed id, with other details; a "huddle room" under another id.
+    await add_room(
+        engine, id=MEETING_ROOM.id, name="Meeting Room", capacity=12, amenities=["display"]
+    )
     other_id = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000001")
     await add_room(engine, id=other_id, name="huddle room", capacity=4, is_active=False)
     before = await rows(engine)
@@ -308,25 +323,25 @@ async def test_existing_rooms_that_differ_are_reported_and_left_unchanged(
     assert await seed.run(engine, apply=True, expected=expected, out=lines.append) == seed.EXIT_OK
 
     after = await rows(engine)
-    assert after[BOARDROOM.id] == before[BOARDROOM.id]  # including xmin: never written
+    assert after[MEETING_ROOM.id] == before[MEETING_ROOM.id]  # including xmin: never written
     assert after[other_id] == before[other_id]
     assert HUDDLE.id not in after  # its name is taken: no second Huddle Room
-    assert after[COLLABORATION.id][:6] == demo_values(COLLABORATION)
+    assert after[WORKSPACE.id][:6] == demo_values(WORKSPACE)
     assert (
-        f"  Boardroom ({BOARDROOM.id}): exists but differs (left unchanged): "
+        f"  Meeting Room ({MEETING_ROOM.id}): exists but differs (left unchanged): "
         "capacity, description, amenities"
     ) in lines
     assert (
         f"  Huddle Room ({HUDDLE.id}): exists but differs (left unchanged): "
         "id, name, description, amenities, is_active"
     ) in lines
-    assert lines[-1] == "DONE  1 room(s) created in one transaction. HQ Meeting Room unchanged."
+    assert lines[-1] == "DONE  1 room(s) created in one transaction. The HQ room unchanged."
 
 
 async def test_a_fixed_id_used_by_a_different_room_stops_everything(
     engine: AsyncEngine, expected: Expected, hq_untouched: None
 ) -> None:
-    await add_room(engine, id=COLLABORATION.id, name="Quiet Room", capacity=2)
+    await add_room(engine, id=WORKSPACE.id, name="Quiet Room", capacity=2)
     before = await rows(engine)
 
     for apply in (False, True):
@@ -335,10 +350,10 @@ async def test_a_fixed_id_used_by_a_different_room_stops_everything(
 
         assert code == seed.EXIT_CONFLICT
         assert (
-            f"  Collaboration Room ({COLLABORATION.id}): CONFLICT (left unchanged): "
+            f"  Workspace ({WORKSPACE.id}): CONFLICT (left unchanged): "
             "its fixed id belongs to another room"
         ) in lines
-        assert await rows(engine) == before  # not even Boardroom or Huddle Room was created
+        assert await rows(engine) == before  # not even Meeting Room or Huddle Room was created
 
 
 async def test_a_failure_during_insertion_rolls_back_every_insert(
@@ -360,7 +375,7 @@ async def test_a_failure_during_insertion_rolls_back_every_insert(
     code = await seed.run(engine, apply=True, expected=expected, out=lines.append)
 
     assert code == seed.EXIT_ERROR
-    assert inserted == ["Boardroom", "Collaboration Room"]  # both were inserted ...
+    assert inserted == ["Meeting Room", "Workspace"]  # both were inserted ...
     assert await rows(engine) == before  # ... and both were rolled back
     assert "FAILED  DBAPIError (SQLSTATE 22012)." in lines
     assert not any("division by zero" in line for line in lines)  # no driver message
@@ -371,7 +386,7 @@ async def test_a_failure_during_insertion_rolls_back_every_insert(
     [
         ({"database": "booking"}, "connected to database"),
         ({"server_major": 99}, "not 99"),
-        ({"revision": "0007"}, "Alembic revision is 0008, not exactly 0007"),
+        ({"revision": "0007"}, f"Alembic revision is {TEST_DB_REVISION}, not exactly 0007"),
     ],
 )
 async def test_a_connected_database_that_is_not_the_expected_one_is_refused(

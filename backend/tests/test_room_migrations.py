@@ -33,7 +33,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.rooms import AMENITY_CODES, HQ_ROOM_ID, HQ_ROOM_NAME, RoomCreate, normalise_amenities
+from app.rooms import (
+    AMENITY_CODES,
+    HQ_ROOM_ID,
+    HQ_ROOM_NAME,
+    HQ_ROOM_ORIGINAL_NAME,
+    RoomCreate,
+    normalise_amenities,
+)
+from tests.conftest import HEAD_REVISION
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 HQ = str(HQ_ROOM_ID)
@@ -108,15 +116,17 @@ class Migrations:
         assert constraint in str(raised.value)
 
     async def clean(self) -> None:
-        """No employees or bookings, and only the HQ room exactly as 0006 inserted it."""
+        """No employees or bookings, and only the HQ room exactly as 0006 inserted it
+        (under the name 0010 gives it, once the database is at 0010 or later)."""
         await self.execute("TRUNCATE employees, login_throttles CASCADE")
         if await self.scalar("SELECT to_regclass('public.rooms') IS NOT NULL"):
             await self.execute("DELETE FROM rooms WHERE id <> CAST(:hq AS uuid)", hq=HQ)
+            renamed = await self.revision() >= "0010"  # revisions are zero-padded
             await self.execute(
                 "UPDATE rooms SET name = :name, capacity = NULL, description = NULL,"
                 " amenities = '{}', is_active = true WHERE id = CAST(:hq AS uuid)",
                 hq=HQ,
-                name=HQ_ROOM_NAME,
+                name=HQ_ROOM_NAME if renamed else HQ_ROOM_ORIGINAL_NAME,
             )
 
     async def employee(self) -> str:
@@ -216,7 +226,7 @@ ORIGINAL = (
 def test_migration_literals_equal_the_application_constants() -> None:
     m5, m6, m7, m8 = (migration(r) for r in ("0005", "0006", "0007", "0008"))
     assert m6.HQ_ROOM_ID == m7.HQ_ROOM_ID == m8.HQ_ROOM_ID == HQ
-    assert m6.HQ_ROOM_NAME == HQ_ROOM_NAME
+    assert m6.HQ_ROOM_NAME == HQ_ROOM_ORIGINAL_NAME  # 0010 renames it later
     assert m6.AMENITY_CODES == AMENITY_CODES
     assert m5.MARKER == MARKER
 
@@ -259,7 +269,7 @@ async def test_upgrade_from_0004_keeps_every_booking_and_assigns_the_hq_room(
     assert await mig.rows(ORIGINAL) == before  # every original column, every value
     assert await mig.rows("SELECT DISTINCT room_id::text FROM bookings") == [(HQ,)]
     assert await mig.scalar("SELECT count(*) FROM bookings WHERE attendee_count IS NULL") == 4
-    assert await mig.revision() == "0008"
+    assert await mig.revision() == HEAD_REVISION
 
 
 async def test_the_0007_checksum_sees_any_change_including_null_versus_empty(
@@ -575,11 +585,11 @@ async def test_0006_downgrade_refuses_when_any_hq_field_was_edited(
 
 
 async def test_a_refused_step_undoes_the_whole_multi_step_downgrade(mig: Migrations) -> None:
-    """head -> 0005 runs 0008, 0007 and 0006 downgrades in one transaction: 0006 refuses
+    """head -> 0005 runs the 0009 to 0006 downgrades in one transaction: 0006 refuses
     last, and the steps before it are rolled back too."""
     await mig.execute("UPDATE rooms SET capacity = 8 WHERE id = CAST(:hq AS uuid)", hq=HQ)
     await mig.refuses_downgrade("0005", "Refusing to downgrade 0006")
-    assert await mig.revision() == "0008"
+    assert await mig.revision() == HEAD_REVISION
 
 
 async def test_a_clean_database_downgrades_to_0004_and_upgrades_again(mig: Migrations) -> None:

@@ -71,8 +71,20 @@ services:
         sync: false
       # --- Room settings ---
       - key: ROOM_NAME
-        value: HQ Meeting Room
+        value: Classroom
       - key: OFFICE_TIMEZONE
         value: Asia/Kuwait
       - key: SLOT_MINUTES
         value: "30"
+      # --- Google Calendar sync (design G1.5; DEPLOYMENT.md section 11) ---
+      # All three together, or none: leave all three empty and sync stays off. An empty
+      # value counts as unset; setting only some of them stops the app at start-up.
+      # The OAuth client JSON is a Render Secret File (never an environment value and
+      # never in the repository); GOOGLE_OAUTH_CLIENT_FILE is its path,
+      # /etc/secrets/<the secret file's name>.
+      - key: GOOGLE_CALENDAR_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_FILE
+        sync: false
+      - key: GOOGLE_OAUTH_REFRESH_TOKEN
+        sync: false

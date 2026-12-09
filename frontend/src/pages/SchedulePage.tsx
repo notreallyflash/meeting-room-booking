@@ -16,6 +16,7 @@ import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Icon } from '../components/ui/Icon'
 import { Toast } from '../components/ui/Toast'
+import { withCalendarSyncNote } from '../lib/calendarSync'
 import {
   anchorTime,
   formatDayNoYear,
@@ -568,7 +569,9 @@ export function SchedulePage() {
             // Name the room unless it is the only room on screen.
             const onlyRoom = shownRooms.length === 1 ? shownRooms[0].id : null
             const where = booking.room_id !== onlyRoom ? roomNameFor(rooms.data, booking.room_id) : undefined
-            setNotice(describeBooking(where ? `Booked in ${where}` : 'Booked', booking))
+            setNotice(
+              withCalendarSyncNote(describeBooking(where ? `Booked in ${where}` : 'Booked', booking), booking.calendar_sync),
+            )
           }}
         />
       )}
@@ -579,7 +582,7 @@ export function SchedulePage() {
             planFocus(() => null)
             setOpen(null)
           }}
-          onCancelled={(booking) => {
+          onCancelled={(booking, calendarSync) => {
             // The booking's block is gone: focus goes to the room's first free slot at or after
             // its start that day, else that room's first free slot of the day, else the
             // calendar's current slot or the heading.
@@ -597,7 +600,7 @@ export function SchedulePage() {
               { replaces: (element) => element.matches('[data-booking]'), waitMs: 1500 },
             )
             setOpen(null)
-            setNotice(describeBooking('Cancelled', booking))
+            setNotice(withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true))
           }}
         />
       )}

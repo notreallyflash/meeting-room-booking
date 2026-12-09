@@ -1,4 +1,4 @@
-"""Google Calendar sync for the demo: design G1 (README, "Google Calendar").
+"""Google Calendar API calls for booking sync (README, "Google Calendar").
 
 One central Google account and one dedicated calendar (GOOGLE_CALENDAR_ID). A confirmed
 booking gets one event; cancelling the booking deletes it. Off unless all three
@@ -8,25 +8,28 @@ An event holds the booking's title, its room's name, its start and end, and the
 booking id as private metadata. Nothing about the booker (name or email) and never
 the booking's description is sent to Google.
 
-Deliberate G1 (demo-only) limits; the durable design is G2/G3 (docs/V2_SPEC.md B.5):
+This module only talks to Google: one attempt to make an event present or absent,
+reported as an Outcome. What must happen, when, and by which process is decided by
+app.calendar_sync (design G1.5), which stores each booking's sync state and retries.
 
-- No sync state is stored. Creating or cancelling a booking saves it first, then calls
-  Google once, and the API answers with the outcome as calendar_sync. A failure is
-  logged (never a token or the event's content) and shown to the booker, but nothing
-  remembers it afterwards: it is put right only by POST
-  /api/v1/bookings/{id}/calendar-sync. Durable sync and reconciliation (an outbox and
-  stored per-event state) need a migration and are not in this module.
+Limits that remain (the durable design is G2/G3, docs/V2_SPEC.md B.5):
+
 - Idempotency is best effort. The event id is derived from the booking id, so a
   repeated create is normally refused by Google with 409, and the existing event is
   read and checked before the create counts as done. Google does not guarantee that
   an id collision is always detected at creation time, so a duplicate event cannot be
   ruled out completely.
-- An event deleted by hand in Google Calendar is not recreated: re-syncing its
-  confirmed booking reports "failed" (its id stays taken by the deleted event).
+- An event deleted by hand in Google Calendar (F2) is found by the worker's periodic
+  presence checks (app.calendar_sync) or by any re-sync. It is restored, under the same
+  id, only when GOOGLE_CALENDAR_RESTORE_DELETED is on and the booking has not ended;
+  otherwise its booking reports "failed". Restoring is an update of the deleted
+  event back to status "confirmed": not yet verified against the real Google API
+  (README, "Events deleted by hand"), so the setting is off by default.
 - A create and a cancel of the same booking running at the same moment can leave an
   event for a cancelled booking; re-syncing the booking removes it.
-- No access token is kept between calls. Each sync exchanges the refresh token for a
-  new access token: one more request, and no credential or state held in memory.
+- Access tokens are cached in memory, per process, until shortly before they
+  expire, and dropped at once if Google answers 401. The cache is keyed by a hash;
+  the refresh token itself stays only in the settings.
 - Events have no guests, so Google sends no invitations; sendUpdates is left at its
   default rather than set to "none", which Google warns can stop events syncing.
 
@@ -36,15 +39,18 @@ Sending blocks, so it runs on a worker thread.
 """
 
 import asyncio
+import hashlib
 import http.client
 import json
 import logging
 import re
 import ssl
+import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
 from urllib.parse import quote, urlencode
@@ -59,17 +65,29 @@ SCOPE = "https://www.googleapis.com/auth/calendar.events.owned"
 TOKEN_HOST = "oauth2.googleapis.com"
 TOKEN_PATH = "/token"
 API_HOST = "www.googleapis.com"
-# Per request. A sync makes at most three, while the booker waits for the answer.
+# Per request (connect, send, each read). An attempt makes at most four: a token
+# refresh, the call, the call again after a 401, and a check (GET).
 HTTP_TIMEOUT_SECONDS = 8
+# A cached access token is used only until this long before Google says it expires.
+TOKEN_EXPIRY_MARGIN_SECONDS = 120
+# How long a thread waits for another thread's token refresh before giving up (a
+# retryable failure). A refresh is one request: connect, send and read, each up to
+# HTTP_TIMEOUT_SECONDS.
+REFRESH_WAIT_SECONDS = 3 * HTTP_TIMEOUT_SECONDS
 REPLY_MAX_BYTES = 64 * 1024
 # Event ids may use only a-v and 0-9 (base32hex), 5 to 1024 characters.
 EVENT_ID_PREFIX = "mrb"
 # Stored on each event, so an existing event can be recognised as this booking's.
 BOOKING_ID_PROPERTY = "mrb_booking_id"
 
-# synced: the calendar now matches the booking. failed: it may not; the booking itself
-# is saved either way. disabled: Google Calendar sync is off.
-SyncStatus = Literal["synced", "failed", "disabled"]
+# What a booking's calendar_sync says in API answers (app.calendar_sync):
+# synced: the calendar matches the booking. pending: not yet; it is retried
+# automatically. failed: retrying stopped (attempts used up, or an error retrying
+# cannot fix); a manual retry starts again. disabled: Google Calendar sync is off.
+# The booking itself is saved in every case.
+SyncStatus = Literal["synced", "pending", "failed", "disabled"]
+# Google's reasons for a 403 that a later retry can fix.
+RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"})
 
 # Through uvicorn's logger, like app.mail: under uvicorn only its loggers have a handler.
 logger = logging.getLogger("uvicorn.error")
@@ -79,7 +97,47 @@ _REASON = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
 class CalendarError(Exception):
-    """A sync step failed. The message is safe to log: no token, no event content."""
+    """A sync step failed. The message is safe to log: no token, no event content.
+
+    permanent: retrying the same call cannot fix it (the event id belongs to another
+    booking, the event was deleted by hand, a request Google refuses as invalid).
+    Everything else (network, timeouts, 5xx, rate limits, an expired or revoked
+    refresh token that someone may reconnect) is worth retrying.
+    """
+
+    def __init__(self, message: str, *, permanent: bool = False, unknown: bool = False) -> None:
+        super().__init__(message)
+        self.permanent = permanent
+        self.unknown = unknown
+
+
+class SentButUnanswered(http.client.HTTPException):
+    """The request may have reached Google, but no answer came back (a read timeout, a
+    reset while waiting). Unlike a failure to connect (DNS, refused, TLS handshake), it
+    proves nothing: Google may still be working on it, or have done it and lost the
+    reply. An HTTPException, so every caller that retries network errors still does.
+    """
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One attempt's result. reason is short and safe to store and log."""
+
+    ok: bool
+    permanent: bool = False
+    reason: str | None = None
+    # A create that may still take effect later (F3): app.calendar_sync then checks,
+    # for a while after any deletion, that no event appeared after all.
+    unknown: bool = False
+
+
+def _permanent(status: int, reason: str) -> bool:
+    """Whether Google's answer means retrying the same call is pointless."""
+    if status >= 500 or status in (401, 408, 429):
+        return False
+    if status == 403 and reason in RATE_LIMIT_REASONS:
+        return False
+    return 400 <= status < 500
 
 
 def event_id(booking_id: uuid.UUID) -> str:
@@ -131,9 +189,15 @@ def _https(
         host, timeout=HTTP_TIMEOUT_SECONDS, context=ssl.create_default_context()
     )
     try:
-        connection.request(method, path, body=body, headers=headers)
-        response = connection.getresponse()
-        return response.status, response.read(REPLY_MAX_BYTES)
+        # Connecting first: a failure here (DNS, refused, TLS handshake) means not one
+        # byte of the request was sent, so Google cannot act on it.
+        connection.connect()
+        try:
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read(REPLY_MAX_BYTES)
+        except (OSError, http.client.HTTPException) as error:
+            raise SentButUnanswered(type(error).__name__) from error
     finally:
         connection.close()
 
@@ -169,24 +233,90 @@ def _private_booking_id(event: dict[str, object]) -> object:
     return private.get(BOOKING_ID_PROPERTY) if isinstance(private, dict) else None
 
 
-class CalendarSync(Protocol):
-    async def ensure_event(self, details: EventDetails) -> SyncStatus: ...
+# What a presence check (F2) found for a booking whose event should exist:
+# present: the event is there and live. deleted: it was deleted (still readable with
+# status "cancelled", or gone from a calendar that is itself readable). foreign: the id
+# belongs to an event that is not this booking's. None (from check_event): could not
+# tell (network, Google error); nothing is concluded.
+Presence = Literal["present", "deleted", "foreign"]
 
-    async def remove_event(self, booking_id: uuid.UUID) -> SyncStatus: ...
+
+class CalendarSync(Protocol):
+    enabled: bool
+
+    async def ensure_event(self, details: EventDetails) -> Outcome: ...
+
+    async def remove_event(self, booking_id: uuid.UUID) -> Outcome: ...
+
+    async def check_event(self, booking_id: uuid.UUID) -> Presence | None: ...
 
 
 class CalendarSyncOff:
     """Sync is off (GOOGLE_* unset): nothing is sent anywhere, and the API says so."""
 
-    async def ensure_event(self, details: EventDetails) -> SyncStatus:
-        return "disabled"
+    enabled = False
 
-    async def remove_event(self, booking_id: uuid.UUID) -> SyncStatus:
-        return "disabled"
+    async def ensure_event(self, details: EventDetails) -> Outcome:
+        return Outcome(ok=False, permanent=True, reason="disabled")
+
+    async def remove_event(self, booking_id: uuid.UUID) -> Outcome:
+        return Outcome(ok=False, permanent=True, reason="disabled")
+
+    async def check_event(self, booking_id: uuid.UUID) -> Presence | None:
+        return None
+
+
+class _TokenCache:
+    """Access tokens per (client file, refresh token), in memory, shared by all threads.
+
+    Keyed by a hash, so the refresh token itself is not kept here. A token is used only
+    until TOKEN_EXPIRY_MARGIN_SECONDS before Google's expires_in runs out.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tokens: dict[str, tuple[str, float]] = {}
+        # One refresh at a time per key (GoogleCalendarSync._access_token). Separate
+        # from _lock, which is never held while waiting for one of these.
+        self._refreshing: dict[str, threading.Lock] = {}
+
+    def refresh_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            return self._refreshing.setdefault(key, threading.Lock())
+
+    def get(self, key: str) -> str | None:
+        with self._lock:
+            entry = self._tokens.get(key)
+            if entry is None or entry[1] <= time.monotonic():
+                self._tokens.pop(key, None)
+                return None
+            return entry[0]
+
+    def put(self, key: str, token: str, expires_in: float) -> None:
+        with self._lock:
+            expires = time.monotonic() + expires_in - TOKEN_EXPIRY_MARGIN_SECONDS
+            self._tokens[key] = (token, expires)
+
+    def drop(self, key: str, token: str | None = None) -> None:
+        """Forget the cached token; given `token`, only while it is still that one, so a
+        401 for an old token does not throw away the new one another thread just got."""
+        with self._lock:
+            entry = self._tokens.get(key)
+            if entry is not None and (token is None or entry[0] == token):
+                del self._tokens[key]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._tokens.clear()
+
+
+TOKEN_CACHE = _TokenCache()
 
 
 class GoogleCalendarSync:
-    """The Google Calendar API. Never raises: every failure becomes "failed", logged."""
+    """The Google Calendar API. Never raises: every failure becomes an Outcome, logged."""
+
+    enabled = True
 
     def __init__(self, settings: Settings) -> None:
         # Built only when all three settings are set (get_calendar_sync).
@@ -195,23 +325,46 @@ class GoogleCalendarSync:
         self._client_file = settings.google_oauth_client_file
         self._refresh_token = settings.google_oauth_refresh_token
         self._timezone = settings.office_timezone
+        self._restore_deleted = settings.google_calendar_restore_deleted
 
-    async def ensure_event(self, details: EventDetails) -> SyncStatus:
+    async def ensure_event(self, details: EventDetails) -> Outcome:
         return await self._run("create", details.booking_id, self._ensure, details)
 
-    async def remove_event(self, booking_id: uuid.UUID) -> SyncStatus:
+    async def remove_event(self, booking_id: uuid.UUID) -> Outcome:
         return await self._run("delete", booking_id, self._remove, booking_id)
+
+    async def check_event(self, booking_id: uuid.UUID) -> Presence | None:
+        """Is this booking's event still there (F2)? None when that cannot be told."""
+        try:
+            return await asyncio.to_thread(self._check, booking_id)
+        except CalendarError as error:
+            logger.warning("Google Calendar check failed for booking %s: %s", booking_id, error)
+        except (OSError, http.client.HTTPException) as error:
+            logger.warning(
+                "Google Calendar check failed for booking %s: %s", booking_id, type(error).__name__
+            )
+        return None
 
     async def _run[T](
         self, action: str, booking_id: uuid.UUID, step: Callable[[T], None], argument: T
-    ) -> SyncStatus:
+    ) -> Outcome:
         try:
             await asyncio.to_thread(step, argument)
         except CalendarError as error:
             logger.warning(
                 "Google Calendar %s failed for booking %s: %s", action, booking_id, error
             )
-            return "failed"
+            return Outcome(
+                ok=False,
+                permanent=error.permanent,
+                reason=str(error)[:300],
+                unknown=error.unknown and action == "create",
+            )
+        except SentButUnanswered as error:  # before OSError: it is not proof of anything
+            logger.warning(
+                "Google Calendar %s got no answer for booking %s: %s", action, booking_id, error
+            )
+            return Outcome(ok=False, reason=f"no answer ({error})", unknown=action == "create")
         except (OSError, http.client.HTTPException) as error:  # timeout, TLS, DNS, refused
             logger.warning(
                 "Google Calendar %s failed for booking %s: %s",
@@ -219,11 +372,38 @@ class GoogleCalendarSync:
                 booking_id,
                 type(error).__name__,
             )
-            return "failed"
+            return Outcome(ok=False, reason=type(error).__name__)
         logger.info("Google Calendar %s done for booking %s", action, booking_id)
-        return "synced"
+        return Outcome(ok=True)
+
+    def _cache_key(self) -> str:
+        secret = self._refresh_token.get_secret_value() if self._refresh_token else ""
+        material = f"{self._client_file}\0{secret}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     def _access_token(self) -> str:
+        if self._client_file is None or self._refresh_token is None:
+            raise CalendarError("Google Calendar sync is not configured")
+        key = self._cache_key()
+        cached = TOKEN_CACHE.get(key)
+        if cached is not None:
+            return cached
+        # One refresh at a time in this process: threads that waited then find the new
+        # token cached. The wait is bounded, and the lock is released however the
+        # refresh ends, so a failed refresh only makes the next caller try again.
+        lock = TOKEN_CACHE.refresh_lock(key)
+        if not lock.acquire(timeout=REFRESH_WAIT_SECONDS):
+            raise CalendarError("timed out waiting for another access token refresh")
+        try:
+            cached = TOKEN_CACHE.get(key)
+            if cached is not None:
+                return cached
+            return self._refresh(key)
+        finally:
+            lock.release()
+
+    def _refresh(self, key: str) -> str:
+        """A new access token from the refresh token (caller holds the refresh lock)."""
         if self._client_file is None or self._refresh_token is None:
             raise CalendarError("Google Calendar sync is not configured")
         client = load_oauth_client(self._client_file)
@@ -253,20 +433,35 @@ class GoogleCalendarSync:
                 else ""
             )
             raise CalendarError(f"token refresh answered {status} {reason}{hint}")
-        token = _json_object(reply).get("access_token")
+        answer = _json_object(reply)
+        token = answer.get("access_token")
         if not (isinstance(token, str) and token):
             raise CalendarError("token refresh answered without an access token")
+        expires_in = answer.get("expires_in")
+        if isinstance(expires_in, int | float) and expires_in > TOKEN_EXPIRY_MARGIN_SECONDS:
+            TOKEN_CACHE.put(key, token, float(expires_in))
         return token
 
     def _call(
-        self, token: str, method: str, path: str, body: dict[str, object] | None = None
+        self, method: str, path: str, body: dict[str, object] | None = None
     ) -> tuple[int, bytes]:
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        return _https(API_HOST, method, path, body=data, headers=headers)
+        """One API call. A 401 (the cached token was revoked, or expired early) drops the
+        cached token and tries once more with a new one."""
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        status, reply = 0, b""
+        for _ in range(2):
+            token = self._access_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            }
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            status, reply = _https(API_HOST, method, path, body=data, headers=headers)
+            if status != 401:
+                break
+            TOKEN_CACHE.drop(self._cache_key(), token)
+        return status, reply
 
     def _event(self, details: EventDetails) -> dict[str, object]:
         """The event: title, room, times and the booking id; nothing about the booker."""
@@ -282,40 +477,95 @@ class GoogleCalendarSync:
         }
 
     def _ensure(self, details: EventDetails) -> None:
-        token = self._access_token()
-        status, reply = self._call(token, "POST", self._events_path, self._event(details))
+        status, reply = self._call("POST", self._events_path, self._event(details))
         if 200 <= status < 300:
             return
         if status != 409:
-            raise CalendarError(f"creating the event answered {status} {_reason(reply)}")
+            reason = _reason(reply)
+            raise CalendarError(
+                f"creating the event answered {status} {reason}",
+                permanent=_permanent(status, reason),
+                # A server error does not prove the insert was not committed.
+                unknown=status >= 500,
+            )
         # 409: an event with this id exists. Done only if it is this booking's, and live
         # (best effort: Google may not detect every id collision at creation time).
-        status, reply = self._call(
-            token, "GET", f"{self._events_path}/{event_id(details.booking_id)}"
-        )
+        status, reply = self._call("GET", f"{self._events_path}/{event_id(details.booking_id)}")
         if status != 200:
             raise CalendarError(f"the event id is taken, and reading it answered {status}")
         existing = _json_object(reply)
         if _private_booking_id(existing) != str(details.booking_id):
-            raise CalendarError("the event id is taken by an event that is not this booking's")
+            raise CalendarError(
+                "the event id is taken by an event that is not this booking's", permanent=True
+            )
         if existing.get("status") == "cancelled":
-            # Deleted by hand in Google. G1 does not recreate it (module docstring).
-            raise CalendarError("this booking's event was deleted in Google Calendar")
+            # Deleted by hand in Google (F2): restored under the same id, or reported.
+            self._restore(details)
+
+    def _restore(self, details: EventDetails) -> None:
+        """Bring this booking's deleted event back, under its own id (F2).
+
+        Only when the setting is on and the booking has not ended. The caller holds the
+        row's lease at the claimed revision, so a cancellation meanwhile supersedes this
+        attempt and its deletion runs after it (app.calendar_sync). An update is
+        idempotent: repeating it after a lost answer changes nothing more.
+        """
+        if not self._restore_deleted:
+            raise CalendarError(
+                "this booking's event was deleted in Google Calendar", permanent=True
+            )
+        if details.end_at <= datetime.now(UTC):
+            raise CalendarError(
+                "this booking's event was deleted in Google Calendar, and the booking has "
+                "ended: not restored",
+                permanent=True,
+            )
+        path = f"{self._events_path}/{event_id(details.booking_id)}"
+        status, reply = self._call("PUT", path, {**self._event(details), "status": "confirmed"})
+        if status != 200:
+            reason = _reason(reply)
+            raise CalendarError(
+                f"restoring the deleted event answered {status} {reason}",
+                permanent=_permanent(status, reason),
+            )
+        restored = _json_object(reply)
+        if restored.get("status") == "cancelled" or _private_booking_id(restored) != str(
+            details.booking_id
+        ):
+            raise CalendarError("restoring the deleted event did not bring it back")
+        logger.info("Google Calendar event restored for booking %s", details.booking_id)
+
+    def _check(self, booking_id: uuid.UUID) -> Presence:
+        status, reply = self._call("GET", f"{self._events_path}/{event_id(booking_id)}")
+        if status == 200:
+            event = _json_object(reply)
+            if _private_booking_id(event) != str(booking_id):
+                return "foreign"
+            return "deleted" if event.get("status") == "cancelled" else "present"
+        if status in (404, 410):
+            # As for a deletion: only a readable calendar means "no such event".
+            check, _ = self._call("GET", f"{self._events_path}?maxResults=1")
+            if check == 200:
+                return "deleted"
+            raise CalendarError(f"the calendar cannot be read (answered {check})")
+        raise CalendarError(f"reading the event answered {status} {_reason(reply)}")
 
     def _remove(self, booking_id: uuid.UUID) -> None:
-        token = self._access_token()
-        status, reply = self._call(token, "DELETE", f"{self._events_path}/{event_id(booking_id)}")
+        status, reply = self._call("DELETE", f"{self._events_path}/{event_id(booking_id)}")
         # 410: already deleted. Either way the event is gone.
         if 200 <= status < 300 or status == 410:
             return
         if status == 404:
             # Never created (its create failed), or the calendar itself is not reachable:
             # Google answers 404 for both. Only a readable calendar means "no event".
-            check, _ = self._call(token, "GET", f"{self._events_path}?maxResults=1")
+            check, _ = self._call("GET", f"{self._events_path}?maxResults=1")
             if check == 200:
                 return
             raise CalendarError(f"the calendar cannot be read (answered {check})")
-        raise CalendarError(f"deleting the event answered {status} {_reason(reply)}")
+        reason = _reason(reply)
+        raise CalendarError(
+            f"deleting the event answered {status} {reason}", permanent=_permanent(status, reason)
+        )
 
 
 def get_calendar_sync(settings: AppSettings) -> CalendarSync:

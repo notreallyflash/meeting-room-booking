@@ -92,7 +92,10 @@ async def test_booking_is_created_for_the_logged_in_employee(
         "room_id",
         "attendee_count",
         "calendar_sync",
+        "cancelled_by_office",
+        "cancel_reason",
     }
+    assert (body["cancelled_by_office"], body["cancel_reason"]) == (False, None)
     assert body["calendar_sync"] == "disabled"  # Google Calendar sync is off in tests
     # A V1 request (no room, no attendee count) books the HQ room, with no count.
     assert (body["room_id"], body["attendee_count"]) == (str(HQ_ROOM_ID), None)
@@ -621,10 +624,9 @@ async def test_employee_can_view_their_own_booking(as_layla: AsyncClient) -> Non
     response = await as_layla.get(f"{BOOKINGS}/{created['id']}")
 
     assert response.status_code == 200
-    # The same booking; only the create's Google Calendar outcome is not repeated.
-    assert response.json() == {
-        key: value for key, value in created.items() if key != "calendar_sync"
-    }
+    # The same booking, with its Google Calendar state (sync is off in these tests).
+    assert response.json() == created
+    assert created["calendar_sync"] == "disabled"
 
 
 async def test_employee_cannot_view_another_employees_booking(

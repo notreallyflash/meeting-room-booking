@@ -1,4 +1,4 @@
-"""Connect Google Calendar sync (demo design G1): sign in once and save the refresh token.
+"""Connect Google Calendar sync (design G1.5): sign in once and save the refresh token.
 
 Run in your own PowerShell window, from backend/, with the development dependencies
 installed (pip install -c constraints.txt -e ".[dev]"):

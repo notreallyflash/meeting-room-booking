@@ -1,9 +1,10 @@
-"""Bookings and Google Calendar (demo design G1): what the booking API does with sync.
+"""Bookings and Google Calendar (design G1.5): what the booking API does with sync.
 
 Google is replaced by a recording fake through get_calendar_sync, except in the two
 tests at the end, which use the real sync code over a scripted HTTPS layer. They
-check the booking side: the booking is saved first and never undone, the outcome is
-reported honestly, and the right event operation is asked for.
+check the booking side: the booking is saved first and never undone, the state is
+reported honestly (and stored, so reads show it), and the right event operation is
+asked for. Retries, leases and recovery are in test_calendar_sync_state.py.
 """
 
 import json
@@ -16,7 +17,7 @@ import pytest
 from httpx import AsyncClient
 
 from app import google_calendar
-from app.google_calendar import EventDetails, SyncStatus, get_calendar_sync
+from app.google_calendar import EventDetails, Outcome, get_calendar_sync
 from app.main import app
 from app.models import Employee
 from tests.conftest import (
@@ -32,22 +33,28 @@ from tests.conftest import (
 BOOKINGS = "/api/v1/bookings"
 
 
+SYNCED = Outcome(ok=True)
+TRANSIENT = Outcome(ok=False, reason="deleting the event answered 503 backendError")
+PERMANENT = Outcome(ok=False, permanent=True, reason="the event id is taken")
+
+
 @dataclass
 class FakeCalendar:
     """Records what the API asks for and answers with `outcome` (or raises `error`)."""
 
-    outcome: SyncStatus = "synced"
+    enabled = True
+    outcome: Outcome = SYNCED
     error: Exception | None = None
     created: list[EventDetails] = field(default_factory=list)
     removed: list[uuid.UUID] = field(default_factory=list)
 
-    async def ensure_event(self, details: EventDetails) -> SyncStatus:
+    async def ensure_event(self, details: EventDetails) -> Outcome:
         self.created.append(details)
         if self.error:
             raise self.error
         return self.outcome
 
-    async def remove_event(self, booking_id: uuid.UUID) -> SyncStatus:
+    async def remove_event(self, booking_id: uuid.UUID) -> Outcome:
         self.removed.append(booking_id)
         if self.error:
             raise self.error
@@ -93,9 +100,16 @@ def booking(room_id: object = None, start: int = 10, end: int = 11) -> dict[str,
     return body
 
 
+# How each kind of failure is reported: retried automatically ("pending"), or not
+# worth retrying ("failed").
+FAILURES = [("transient", "pending"), ("permanent", "failed"), ("raises", "pending")]
+
+
 def make_failure(calendar: FakeCalendar, failure: str) -> None:
-    if failure == "failed":
-        calendar.outcome = "failed"
+    if failure == "transient":
+        calendar.outcome = TRANSIENT
+    elif failure == "permanent":
+        calendar.outcome = PERMANENT
     else:  # a bug in the sync code itself
         calendar.error = RuntimeError("unexpected")
 
@@ -128,31 +142,34 @@ async def test_a_new_booking_gets_its_event_and_reports_synced(
     assert calendar.removed == []
 
 
-@pytest.mark.parametrize("failure", ["failed", "raises"])
+@pytest.mark.parametrize(("failure", "shown"), FAILURES)
 async def test_a_calendar_failure_never_undoes_the_booking(
-    as_layla: AsyncClient, calendar: FakeCalendar, failure: str
+    as_layla: AsyncClient, calendar: FakeCalendar, failure: str, shown: str
 ) -> None:
     make_failure(calendar, failure)
 
     response = await as_layla.post(BOOKINGS, json=booking())
 
     assert response.status_code == 201
-    assert response.json()["calendar_sync"] == "failed"
+    assert response.json()["calendar_sync"] == shown
     mine = (await as_layla.get(f"{BOOKINGS}/mine")).json()
-    assert [b["id"] for b in mine] == [response.json()["id"]]
+    assert [(b["id"], b["calendar_sync"]) for b in mine] == [(response.json()["id"], shown)]
 
 
-async def test_reading_bookings_reports_no_sync_outcome(
-    as_layla: AsyncClient, calendar: FakeCalendar
+async def test_reading_bookings_reports_the_stored_sync_state(
+    as_layla: AsyncClient, calendar: FakeCalendar, layla: Employee, make_booking: BookingFactory
 ) -> None:
-    """Sync outcomes are not stored, so a read has none to report."""
     created = (await as_layla.post(BOOKINGS, json=booking())).json()
+    calendar.outcome = TRANSIENT
+    retrying = (await as_layla.post(BOOKINGS, json=booking(start=12, end=13))).json()
+    # Made before sync state was kept (or directly in the database): nothing known.
+    legacy = await make_booking(layla, at(14), at(15))
 
-    mine = (await as_layla.get(f"{BOOKINGS}/mine")).json()
+    mine = {b["id"]: b["calendar_sync"] for b in (await as_layla.get(f"{BOOKINGS}/mine")).json()}
     one = (await as_layla.get(f"{BOOKINGS}/{created['id']}")).json()
 
-    assert "calendar_sync" not in mine[0]
-    assert "calendar_sync" not in one
+    assert mine == {created["id"]: "synced", retrying["id"]: "pending", str(legacy.id): None}
+    assert one["calendar_sync"] == "synced"
 
 
 async def test_a_refused_booking_never_reaches_the_calendar(
@@ -182,9 +199,9 @@ async def test_cancelling_deletes_the_event(as_layla: AsyncClient, calendar: Fak
     assert calendar.removed == [uuid.UUID(created["id"])]
 
 
-@pytest.mark.parametrize("failure", ["failed", "raises"])
+@pytest.mark.parametrize(("failure", "shown"), FAILURES)
 async def test_a_calendar_failure_never_undoes_a_cancellation(
-    as_layla: AsyncClient, calendar: FakeCalendar, failure: str
+    as_layla: AsyncClient, calendar: FakeCalendar, failure: str, shown: str
 ) -> None:
     created = (await as_layla.post(BOOKINGS, json=booking())).json()
     make_failure(calendar, failure)
@@ -192,9 +209,20 @@ async def test_a_calendar_failure_never_undoes_a_cancellation(
     response = await as_layla.delete(f"{BOOKINGS}/{created['id']}")
 
     assert response.status_code == 200
-    assert (response.json()["status"], response.json()["calendar_sync"]) == ("cancelled", "failed")
+    assert (response.json()["status"], response.json()["calendar_sync"]) == ("cancelled", shown)
     stored = (await as_layla.get(f"{BOOKINGS}/{created['id']}")).json()
-    assert stored["status"] == "cancelled"
+    assert (stored["status"], stored["calendar_sync"]) == ("cancelled", shown)
+
+
+async def test_cancelling_a_booking_made_before_sync_state_still_deletes_its_event(
+    as_layla: AsyncClient, layla: Employee, make_booking: BookingFactory, calendar: FakeCalendar
+) -> None:
+    legacy = await make_booking(layla, at(14), at(15))
+
+    response = await as_layla.delete(f"{BOOKINGS}/{legacy.id}")
+
+    assert response.json()["calendar_sync"] == "synced"
+    assert calendar.removed == [legacy.id]
 
 
 async def test_cancelling_again_asks_google_to_delete_again(
@@ -226,9 +254,10 @@ async def test_an_ended_booking_cannot_be_cancelled_and_google_is_not_asked(
 async def test_resync_creates_the_event_of_a_confirmed_booking_and_changes_nothing_else(
     as_layla: AsyncClient, calendar: FakeCalendar
 ) -> None:
-    calendar.outcome = "failed"
+    calendar.outcome = PERMANENT
     created = (await as_layla.post(BOOKINGS, json=booking())).json()
-    calendar.outcome = "synced"
+    assert created["calendar_sync"] == "failed"
+    calendar.outcome = SYNCED
     calendar.created.clear()
 
     response = await as_layla.post(f"{BOOKINGS}/{created['id']}/calendar-sync")
@@ -238,7 +267,7 @@ async def test_resync_creates_the_event_of_a_confirmed_booking_and_changes_nothi
     assert [details.booking_id for details in calendar.created] == [uuid.UUID(created["id"])]
     assert calendar.removed == []
     stored = (await as_layla.get(f"{BOOKINGS}/{created['id']}")).json()
-    assert stored == {key: value for key, value in created.items() if key != "calendar_sync"}
+    assert stored == created | {"calendar_sync": "synced"}
 
 
 async def test_resync_deletes_the_event_of_a_cancelled_booking(

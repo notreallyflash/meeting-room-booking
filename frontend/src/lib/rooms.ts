@@ -2,7 +2,7 @@ import type { Room } from '../api/types'
 import type { IconName } from '../components/ui/Icon'
 
 /** backend/app/rooms.py: AMENITY_CODES, in words. */
-const AMENITY_LABELS: Record<string, string> = {
+export const AMENITY_LABELS: Record<string, string> = {
   display: 'Display',
   video_conferencing: 'Video conferencing',
   whiteboard: 'Whiteboard',

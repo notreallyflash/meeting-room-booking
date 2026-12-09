@@ -11,7 +11,18 @@ export function useMyBookings(scope: BookingScope) {
     queryKey: [BOOKINGS_KEY, 'mine', scope],
     queryFn: () => apiRequest<Booking[]>(`/bookings/mine?scope=${scope}`),
     retry: false,
+    // The server retries by itself; keep "Google Calendar updating" markers current.
+    refetchInterval: (query) => pendingRefreshInterval(query.state.data),
   })
+}
+
+/** How often bookings whose calendar update is still pending are checked again. */
+export const CALENDAR_PENDING_REFRESH_MS = 10_000
+
+/** A refetchInterval: check again while any of these bookings is pending, else never. */
+export function pendingRefreshInterval(data: Booking | Booking[] | undefined): number | false {
+  const bookings = data === undefined ? [] : Array.isArray(data) ? data : [data]
+  return bookings.some((booking) => booking.calendar_sync === 'pending') ? CALENDAR_PENDING_REFRESH_MS : false
 }
 
 /** Full details of one of the employee's own bookings. */
@@ -21,6 +32,8 @@ export function useBooking(id: string, enabled: boolean) {
     queryFn: () => apiRequest<Booking>(`/bookings/${id}`),
     enabled,
     retry: false,
+    // The server retries by itself; keep the open dialog's status current meanwhile.
+    refetchInterval: (query) => pendingRefreshInterval(query.state.data),
   })
 }
 
@@ -56,5 +69,18 @@ export function useCancelBooking() {
   return useMutation({
     mutationFn: (id: string) => apiRequest<Booking>(`/bookings/${id}`, { method: 'DELETE' }),
     onSettled: refresh,
+  })
+}
+
+/** Try the booking's Google Calendar update again now (the owner's own bookings only). */
+export function useRetryCalendarSync() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<Booking>(`/bookings/${id}/calendar-sync`, { method: 'POST' }),
+    onSuccess: (booking) => {
+      queryClient.setQueryData([BOOKINGS_KEY, 'detail', booking.id], booking)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [BOOKINGS_KEY] }),
   })
 }

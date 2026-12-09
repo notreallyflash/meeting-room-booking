@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import calendar_sync
 from app.models import Booking, BookingStatus, Employee, Room
 from app.rooms import HQ_ROOM_ID
 
@@ -103,8 +104,12 @@ async def create_booking(
     end_at: datetime,
     room_id: uuid.UUID = HQ_ROOM_ID,
     attendee_count: int | None = None,
+    track_calendar: bool = False,
 ) -> Booking:
     """Store a confirmed booking in the room, or raise one of this module's errors.
+
+    track_calendar: also record, in the same transaction, that the booking's Google
+    Calendar event must be created (app.calendar_sync), so the work survives a crash.
 
     In one transaction, from friendliest to strictest:
     1. A transaction-scoped advisory lock on the room makes requests for the same
@@ -144,6 +149,9 @@ async def create_booking(
     )
     db.add(booking)
     try:
+        await db.flush()  # the exclusion constraint is checked here, and the id is known
+        if track_calendar:
+            await calendar_sync.mark_present(db, booking.id)
         await db.commit()
     except IntegrityError as error:
         await db.rollback()
@@ -204,17 +212,28 @@ async def get_own_booking(
     )
 
 
-async def cancel_booking(db: AsyncSession, booking: Booking, now: datetime) -> Booking:
+async def cancel_booking(
+    db: AsyncSession, booking: Booking, now: datetime, *, track_calendar: bool = False
+) -> Booking:
     """Mark the booking cancelled, which frees its slot. The row is kept.
 
-    Cancelling an already cancelled booking changes nothing and succeeds.
-    A booking that has already ended cannot be cancelled.
+    Cancelling an already cancelled booking changes nothing about the booking and
+    succeeds. A booking that has already ended cannot be cancelled.
+
+    track_calendar: also record, in the same transaction, that the booking's Google
+    Calendar event must be deleted (app.calendar_sync). For a booking that was already
+    cancelled this asks for the deletion again, which is harmless if it is done.
     """
     if booking.status == BookingStatus.CANCELLED:
+        if track_calendar:
+            await calendar_sync.mark_absent(db, booking.id)
+            await db.commit()
         return booking
     if booking.end_at <= now:
         raise BookingEndedError
     booking.status = BookingStatus.CANCELLED
+    if track_calendar:
+        await calendar_sync.mark_absent(db, booking.id)
     await db.commit()
     await db.refresh(booking)
     return booking

@@ -24,8 +24,12 @@ upgrade again) and `alembic check`; every table, index, foreign key, check
 constraint, the booking exclusion constraint and the trigger; the full backend
 test suite (788 passed), including the 49 overlap and constraint tests; the
 Docker image's sign-in and booking flow; and `ssl=verify-full` connections
-(section 4). The schema needs no extension on either version. Use client tools
-(`pg_dump`, `psql`) of at least the server's major version: section 6.
+(section 4). That check covered the chain as it then stood (up to 0004), which
+needed no extension. **Migrations 0005 to 0012 have been tested on PostgreSQL 16
+only**: 0005 installs `btree_gist` (a trusted extension, so CREATE on the database
+is enough), and the whole upgrade to 0012 must be rehearsed on 18.7, on a Neon
+branch, before production (section 5). Use client tools (`pg_dump`, `psql`) of at
+least the server's major version: section 6.
 
 **Status (2026-12-02).** The Render service is deployed at
 **`https://meeting-room-booking-zzjb.onrender.com`**. Render appended `-zzjb` to
@@ -89,11 +93,17 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 | `BREVO_API_KEY` | From Brevo. Secret. |
 | `MAIL_FROM` | `Meeting Room Booking <verified-sender@...>` (section 7). |
 | `MAIL_REPLY_TO` | Optional. One bare address that replies go to, sent as Reply-To. Useful because Brevo replaces a Gmail sender address (section 7). Leave unset for no Reply-To. |
-| `ROOM_NAME`, `OFFICE_TIMEZONE`, `SLOT_MINUTES` | `HQ Meeting Room`, `Asia/Kuwait`, `30` |
+| `ROOM_NAME`, `OFFICE_TIMEZONE`, `SLOT_MINUTES` | `Classroom` (the HQ room's name from migration 0010 on; must equal the stored name), `Asia/Kuwait`, `30` |
 | `CLIENT_IP_HEADER` | Leave unset until the checks in section 3 pass, then `cf-connecting-ip` (the only accepted value). |
 | `FORWARDED_ALLOW_IPS` | Leave unset. Uvicorn's default, `127.0.0.1,::1`, trusts no remote proxy. Never `*`. See section 3. |
 | `TRUSTED_PROXIES` | Leave unset (empty). It cannot be combined with `CLIENT_IP_HEADER`. |
 | Optional booking policy | `OFFICE_OPEN`, `OFFICE_CLOSE`, `WORKING_DAYS`, `MAX_BOOKING_MINUTES`, `MAX_ADVANCE_DAYS`: only once approved. |
+| `GOOGLE_CALENDAR_ID` | Optional (section 11). The dedicated calendar's ID. All three `GOOGLE_*` together, or none (sync off). |
+| `GOOGLE_OAUTH_CLIENT_FILE` | Optional (section 11). `/etc/secrets/<name>.json`: the path of the Render **Secret File** holding the OAuth client JSON. |
+| `GOOGLE_OAUTH_REFRESH_TOKEN` | Optional (section 11). From `scripts/google_connect.py`, run locally. Secret. |
+| `GOOGLE_CALENDAR_VERIFY_MINUTES` | Optional, default `15` (5 to 1440). After an event create whose outcome is unknown, how long a cancelled booking's deletion is checked again for an event Google committed late (section 11, F3). |
+| `GOOGLE_CALENDAR_CHECK_MINUTES` | Optional, default `60` (0 to 10080; `0` = never). How often each upcoming synced event is checked for having been deleted in Google Calendar by hand (section 11, F2). |
+| `GOOGLE_CALENDAR_RESTORE_DELETED` | Leave unset (`false`) until the restore has been rehearsed on a throwaway calendar (section 11, F2). |
 
 `FRONTEND_DIST_DIR` and `PORT` are set by the Dockerfile. Do not set
 `TEST_DATABASE_URL` on Render.
@@ -312,32 +322,107 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
 * Timestamps are `timestamptz` and stored in UTC; nothing depends on the server's
   time zone.
 
-## 5. Creating the schema on Neon (do this only after approval)
+## 5. Migrating the schema on Neon to 0012 (do this only after approval)
 
-From the laptop, in PowerShell, in `backend/`. The URL is typed at a prompt, not
-saved in a file or in shell history:
+The release target is revision **0012** (0009 `calendar_sync`, 0010 room names,
+0011 the sync verification window, 0012 Office Administrator role and audit trail;
+`docs/FULL_PRODUCT_COMPLETION_CYCLE7.md`). Cycles 4 to 6 targeted 0010; that is superseded.
+Render runs no migration (no pre-deploy command on free web services, section 1)
+and the API does not check the revision at start-up, so **migrate to 0012 before
+deploying this code**: it reads `employees.role` on every signed-in request and
+`calendar_sync` for every booking answer, so on an older schema sign-in and bookings
+fail. The code deployed before (written for 0004) is expected to keep working on 0012
+(every addition is a new table, a defaulted column or a nullable column), but that is
+untested, so keep the window between migrating and deploying short.
+
+**1. Read Neon's current state first** (read-only, Neon SQL editor; the queries are
+in `docs/RELEASE_HANDOFF_CYCLE5.md`, section 4). Never assume a revision.
+
+Every `alembic upgrade 0012` below runs all its migrations in **one transaction**
+(`alembic/env.py`): if any step fails, nothing is changed. In every state, **stop** if
+`server_version` is not 18.x, if `alembic_version` holds more than one row, or if
+`public` has tables that are not Atrium's.
+
+| Starting state (from step 1) | What to do | Stop instead if |
+|---|---|---|
+| **Empty**: no tables in `public`, no `alembic_version` | `alembic upgrade 0012` creates 0001 to 0012. | `can_create_ext` or `can_create_tables` is false. |
+| **`0004`**, tables exactly `employees`, `auth_sessions`, `bookings`, `login_throttles` (and `alembic_version`) | `alembic upgrade 0012` applies 0005 to 0012. | Any other table exists; `btree_gist` is absent and `can_create_ext` is false; the connecting role does not own `employees` and `bookings` (0007, 0008 and 0012 alter them). |
+| **`0005` to `0008`** | Do not migrate yet. Neon was never meant to stop there; find out how it got there. The path 0008 → 0012 is tested (PostgreSQL 16 only), so after that explanation and the owner's decision, `alembic upgrade 0012` on a rehearsal branch first. | No explanation is found. |
+| **`0009`** (has `calendar_sync`) | `alembic upgrade 0012` applies 0010 to 0012: room renames, the verification column, the administrator schema. | `calendar_sync` is missing. |
+| **`0010`** (rooms already renamed) | `alembic upgrade 0012` applies 0011 and 0012. | The HQ room (`00000000-0000-4000-8000-000000000001`) is not named `Classroom`; check `ROOM_NAME` (section 2) first. |
+| **`0011`** (has `calendar_sync.verify_absent_until`) | `alembic upgrade 0012` applies 0012 only. | The column is missing. |
+| **`0012`** | Nothing to migrate; `alembic current` must show `0012 (head)`. | `admin_audit` or `employees.role` is missing. |
+| **Anything else**: another value, tables without `alembic_version`, a revision this repository does not have | **Stop.** Not covered by this procedure. | Always. |
+
+**2. Rehearse on a Neon branch.** Neon console, Branches: create `backup-before-0012`
+from `main` (kept untouched as a restore point) and `rehearsal-0012` from `main`.
+Run step 3 against the rehearsal branch's direct URL, check it, delete the rehearsal
+branch. Only then repeat step 3 on `main`, with the Render service suspended or
+idle, and deploy afterwards.
+
+**3. Migrate.** From the laptop, in PowerShell, in `backend/`. The URL is typed at a
+hidden prompt, not saved in a file or in shell history:
 
 ```powershell
 # Trusted CAs for ?ssl=verify-full (section 4): the certifi bundle of this venv.
 $env:PGSSLROOTCERT = (.venv\Scripts\python -c "import certifi; print(certifi.where())")
 Test-Path $env:PGSSLROOTCERT         # expect: True
-$env:DATABASE_URL = Read-Host "Neon direct URL (postgresql+asyncpg://...?ssl=verify-full)"
-.venv\Scripts\alembic current        # first: proves TLS verification works (expect no revision yet)
-.venv\Scripts\alembic upgrade head
-.venv\Scripts\alembic current        # expect: 0004 (head)
-Remove-Item Env:DATABASE_URL, Env:PGSSLROOTCERT
+$s = Read-Host "Neon direct URL (postgresql+asyncpg://...?ssl=verify-full)" -AsSecureString
+$env:DATABASE_URL = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+.venv\Scripts\alembic current        # first: proves TLS works; must match the state read in step 1
+.venv\Scripts\alembic heads          # expect: 0012 (head)
+.venv\Scripts\alembic upgrade 0012
+.venv\Scripts\alembic current        # expect: 0012 (head)
+Remove-Item Env:DATABASE_URL, Env:PGSSLROOTCERT; Remove-Variable s
 ```
+
+The app's settings still load `backend/.env` for its other required values;
+`DATABASE_URL` from the environment takes precedence over the file. 0012 creates one
+PL/pgSQL trigger function (`admin_audit_append_only`), which needs the CREATE
+privilege on schema `public` (Neon's project owner role has it). 0010 logs one
+line per room (renamed, absent, already named, or left as is).
+
+Do **not** use `scripts/migrate_neon.py` for this: it accepts only an empty database,
+and its reference fingerprint (`migrate_neon_expected.json`) describes the 0004
+schema, so its verification cannot pass at 0012.
 
 The certifi path resolves to
 `C:\Users\HP\meeting-room-booking\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
 If the first `alembic current` fails with `CERTIFICATE_VERIFY_FAILED` or a
 `root.crt` error, stop: do not work around it by changing `ssl=verify-full`.
 
-This creates `employees`, `auth_sessions`, `bookings` (with the exclusion
-constraint), `login_throttles` and `alembic_version`, so the migration history is
-preserved.
+At 0012 the schema has `employees` (every row `role = 'employee'`), `auth_sessions`,
+`bookings` (with the room-scoped exclusion constraint; `cancelled_by` and
+`cancel_reason` empty), `login_throttles`, `rooms` (the HQ room named `Classroom`),
+`calendar_sync`, `admin_audit` (empty, append-only) and `alembic_version`, so the
+migration history is preserved. Read-only check afterwards:
+
+```sql
+SELECT version_num FROM alembic_version;                     -- 0012
+SELECT id, name, capacity FROM rooms ORDER BY id;            -- HQ room named Classroom
+SELECT count(*) FROM calendar_sync;                          -- 0 from Empty or 0004; else unchanged
+SELECT role, count(*) FROM employees GROUP BY role;          -- employee only (before section 12)
+SELECT count(*) FROM admin_audit;                            -- 0
+SELECT count(*) FROM bookings;                               -- the count read in step 1
+```
+
+**Rollback.** Alembic runs the upgrade in one transaction, so a failure leaves the
+schema as it was. `alembic downgrade 0011` undoes 0012 only while there is no
+administrator, no administrator cancellation and no audit row (it refuses
+otherwise, naming the counts). Further down, the downgrade guards refuse once
+verification windows are open (0011) or multi-room data exists: restore `main`
+from `backup-before-0012` instead.
 
 ## 6. Copying existing demo data (optional; only after approval)
+
+**Since 0007, bookings also reference rooms.** The local database is at 0008 and
+Neon will be at 0012: Neon has only the HQ room (named `Classroom`), so a booking in
+any other local room makes the bookings restore fail. Before copying, either create
+the same rooms (same ids) on Neon, or copy only HQ-room bookings. After the copy,
+`alembic_version` differs on purpose (local 0008, Neon 0012). The data-only dump
+names its columns, so the copied employees get `role = 'employee'` and the copied
+bookings no administrator cancellation, from the 0012 defaults.
 
 Copy **employees, then bookings** (bookings reference employees). Do **not** copy
 `auth_sessions` (local sign-ins), `login_throttles`, or `alembic_version` (Neon
@@ -374,7 +459,7 @@ SELECT count(*) FROM bookings;                      -- equals the local count
 SELECT count(*) FROM bookings WHERE status = 'confirmed' AND end_at > now();
 SELECT count(*) FROM auth_sessions;                 -- 0
 SELECT count(*) FROM login_throttles;               -- 0
-SELECT version_num FROM alembic_version;            -- the same head as locally
+SELECT version_num FROM alembic_version;            -- 0012 (local stays 0008)
 ```
 
 Then sign in on the deployed site with an existing account, check one booking's
@@ -527,7 +612,8 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
    * leave `CLIENT_IP_HEADER` unset at first, then enable and verify it as in section 3 (never set `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`);
    * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`). The health check does not log why the database is `unavailable`; the reason appears in Render's log at the first request that needs the database (a sign-in then fails with 500). `root certificate file ... does not exist` means `PGSSLROOTCERT` is missing, `CERTIFICATE_VERIFY_FAILED` that it names the wrong file or the URL's host is wrong (section 4). `relation "employees" does not exist` means the schema was not created (section 5). `connection is insecure (try using 'sslmode=require')` means `ssl=verify-full` did not reach the driver (section 4); the start-up `Database TLS:` line shows what it received. The database check waits at most 2 s, so the first call after Neon has been idle can report `unavailable` while Neon resumes: repeat it once. Fix the setting; never weaken `ssl=verify-full`.
 6. Set up Brevo and run the delivery test (section 7), then decide on `REGISTRATION_ENABLED`.
-7. Rehearse the demo once from a phone and from another network.
+7. Make the first Office Administrator (section 12), sign in as them and open Admin.
+8. Rehearse the demo once from a phone and from another network.
 
 ## 10. Open findings kept for a business decision
 
@@ -540,3 +626,163 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
   (`MAX_BOOKING_DURATION_HOURS`) stays; no policy length (`MAX_BOOKING_MINUTES`) is set.
 * **LOW, timestamps:** a bare Unix timestamp is accepted for `start_at` / `end_at`
   and read as UTC. All booking rules still apply to it.
+
+## 11. Google Calendar sync (design G1.5; optional, off by default)
+
+Off unless all three `GOOGLE_*` variables are set (section 2). The deployment target
+for this branch is schema revision **0012** on Neon: 0009 adds `calendar_sync`, which
+the code needs whether or not sync is on (booking answers read the sync state),
+0010 gives the rooms their corporate names (README, "Migration 0010"), 0011 the
+verification window (F3) and 0012 the Office Administrator role (section 12). After
+0010, `ROOM_NAME` must be `Classroom` (section 2).
+
+**Before turning it on (each needs the owner's approval):**
+
+1. **OAuth app type.** If the central calendar account belongs to a Google Workspace
+   organisation, use an **Internal** OAuth app: no Google verification and no
+   7-day token expiry. Otherwise an **External** app must be **In production**: in
+   "Testing", refresh tokens expire after 7 days and every booking's sync would
+   then fail until someone reconnects. The scope `calendar.events.owned` is a
+   sensitive scope, so an unverified External app shows Google's "unverified app"
+   warning at the one-time sign-in.
+2. **Refresh token.** Run `scripts/google_connect.py` locally (never on Render), sign
+   in once with the central account, and paste the token into Render's dashboard
+   as `GOOGLE_OAUTH_REFRESH_TOKEN`. It is never committed or logged.
+3. **Client file.** Upload the OAuth client JSON as a Render **Secret File** and set
+   `GOOGLE_OAUTH_CLIENT_FILE=/etc/secrets/<its name>`. The app refuses a client file
+   inside the repository; `/etc/secrets` is outside it.
+4. **Rehearse on a throwaway calendar first** (create, cancel, retry, an event
+   deleted by hand), then switch `GOOGLE_CALENDAR_ID` to the real one. With
+   `GOOGLE_CALENDAR_RESTORE_DELETED=true` on the throwaway calendar only, delete an
+   upcoming event by hand and check that it comes back with the same event id within
+   `GOOGLE_CALENDAR_CHECK_MINUTES` (plus a worker round). This has **not** been seen
+   against Google: it is tested only with mocked Google answers.
+
+**How it behaves on Render Free and Neon Free:**
+
+* Every API process runs one background worker that polls the database about every
+  15 s (one index scan, design F1). While the Render instance is awake this keeps
+  Neon awake too; Neon can suspend only once Render has spun down after its idle
+  period.
+* While the instance sleeps, nothing is retried: pending work waits for the next
+  request to wake the service, then the worker finds it at once. A booking is
+  always saved first; its `calendar_sync` shows `pending` until then.
+* On shutdown the worker stops and in-flight attempts are given time to finish. An
+  attempt cut off by the platform is taken up again once its 180 s lease expires;
+  nothing is lost, it is only delayed.
+* `/api/v1/health/live` is unchanged (no database access, so Neon can sleep).
+* **Events deleted by hand (F2).** Once a minute the worker checks up to 5 upcoming,
+  synced events that were not checked in the last `GOOGLE_CALENDAR_CHECK_MINUTES`
+  (one Google read each). A deleted event is queued again: with
+  `GOOGLE_CALENDAR_RESTORE_DELETED=true` it is restored under its own id; with the
+  default `false` the attempt fails for good, the booking shows "Google Calendar not
+  updated" and health reports `degraded`, so an operator sees it. An event whose id
+  Google no longer knows at all is simply created again.
+* **An uncertain create (F3).** When a create was sent but no answer came back (or
+  the process doing it stopped), Google may still commit that event later. If the
+  booking is then cancelled, the deletion is checked again, about 2 minutes later and
+  at the end of `GOOGLE_CALENDAR_VERIFY_MINUTES`, and a late event is deleted. Google
+  documents no maximum delay, so this is a heuristic that narrows the gap, not a
+  guarantee that no stray event can remain.
+* `/api/v1/health` adds one word, `calendar_sync`: `off` (not configured), `ok`, or
+  `degraded` (the worker is not running or has not completed a round for 2 minutes,
+  a round or backlog count failed, a booking's sync failed for good, or due work has
+  waited over 15 minutes). It is computed from what the worker last measured, so the
+  endpoint does no extra database work, and it is per instance. Nothing else is public:
+  no counts, booking ids, titles, people, errors or tokens.
+* Detail for operators, never public:
+  * Render's log, every 5 minutes: `Google Calendar sync: ok pending=0 failed=0
+    oldest_due=0s last_success=40s` (counts and ages only).
+  * `scripts/calendar_sync_status.py` (read-only) and `scripts/calendar_sync_retry.py`
+    (dry run unless `--apply`). Both refuse anything but a database on the machine they
+    run on, so they **cannot be used against Neon in this version**; a production path
+    needs the owner's approval first.
+  * An expired refresh token still shows as `invalid_grant` warnings in the log, and
+    then as `degraded` once a sync fails for good.
+* The backlog is counted by the worker once a minute between its rounds. With sync on,
+  the worker polls the database every ~15 s anyway, so Neon does not sleep while sync
+  is enabled; with sync off there is no worker and no count.
+
+**If the refresh token stops working** (revoked, expired, or `invalid_grant` in the
+log): reconnect with `scripts/google_connect.py`, update the variable, redeploy,
+then retry the affected bookings ("Try again" on each; the bulk
+`scripts/calendar_sync_retry.py --all-failed` is local-only in this version).
+
+## 12. Office Administrators (migration 0012)
+
+Two roles: **Employee** (everyone, the default) and **Office Administrator**. An
+administrator gets an **Admin** tab: every booking of every employee, cancelling a
+booking on someone's behalf with a reason (the booker sees "Cancelled by the
+office" and the reason), creating and editing rooms (name, capacity, description,
+amenities), deactivating and reactivating rooms (existing bookings are kept), room
+utilisation over office hours, and the audit trail. The booking rules (office
+hours, working days, limits) stay environment variables (section 2); the Admin API
+shows them read-only (`GET /api/v1/admin/policies`).
+
+* **The server decides.** Every `/api/v1/admin/...` request is checked against the
+  role stored in the database, at each request: signed out gets 401, an employee 403.
+  A revoked role ends at the next request; nothing is cached in the session.
+* **No way in from the app.** Registration always creates an employee; no request
+  body anywhere accepts a role; there is no bootstrap route, default account,
+  default password or environment variable that makes an administrator.
+* **Audit trail.** Every change writes one `admin_audit` row (who, what, which
+  room/booking/employee, when, the reason and the changed values) in the same
+  transaction as the change. The table is append-only: a trigger refuses UPDATE and
+  DELETE.
+
+**Making someone an administrator.** They first register (or already have an
+account) and sign in once as an ordinary employee, with their own password.
+
+* *Local or disposable databases:* `scripts/admin_role.py` (dry run unless `--apply`;
+  refuses anything but a database on this machine, and port 5432):
+
+  ```powershell
+  cd backend
+  .venv\Scripts\python scripts\admin_role.py grant  --email person@example.com --reason "Office manager"
+  .venv\Scripts\python scripts\admin_role.py grant  --email person@example.com --reason "Office manager" --apply
+  .venv\Scripts\python scripts\admin_role.py revoke --email person@example.com --reason "Left the role" --apply
+  ```
+
+* *Neon (production): the owner runs this, after approval, in the Neon SQL editor.*
+  It is one statement, so the role change and its audit row are written together
+  or not at all. Replace the email and the reason (3 to 300 characters) in both
+  places; nothing else.
+
+  ```sql
+  -- 1. Read first: exactly one row, is_active = true, role = 'employee'. Otherwise stop.
+  SELECT id, full_name, role, is_active FROM employees
+  WHERE email = lower('person@example.com');
+
+  -- 2. Grant. Expect "INSERT 0 1". "INSERT 0 0" means nothing matched and nothing changed.
+  WITH changed AS (
+    UPDATE employees SET role = 'admin', updated_at = now()
+    WHERE email = lower('person@example.com') AND role = 'employee' AND is_active
+    RETURNING id
+  )
+  INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, detail)
+  SELECT NULL, 'role.grant', 'employee', id, 'Office manager for the pilot',
+         jsonb_build_object('role', jsonb_build_object('from', 'employee', 'to', 'admin'),
+                            'by', 'Neon SQL editor')
+  FROM changed;
+  ```
+
+  To revoke (expect "INSERT 0 1" again; it also works for a deactivated account):
+
+  ```sql
+  WITH changed AS (
+    UPDATE employees SET role = 'employee', updated_at = now()
+    WHERE email = lower('person@example.com') AND role = 'admin'
+    RETURNING id
+  )
+  INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, detail)
+  SELECT NULL, 'role.revoke', 'employee', id, 'No longer the office manager',
+         jsonb_build_object('role', jsonb_build_object('from', 'admin', 'to', 'employee'),
+                            'by', 'Neon SQL editor')
+  FROM changed;
+  ```
+
+  These exact blocks are run, verbatim, by `backend/tests/test_admin_provisioning_sql.py`
+  against the disposable test database (never against Neon).
+
+**Deactivating an administrator's account** (`is_active = false`, the existing
+procedure) also ends their admin access at once: inactive accounts are signed out.

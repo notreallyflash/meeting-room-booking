@@ -28,7 +28,7 @@ const DESCRIPTION_MAX = 2000
 /** backend/app/api/bookings.py: the 409 for a deactivated room, as opposed to a time conflict. */
 const ROOM_NOT_BOOKABLE = 'This room is not available for booking.'
 
-/** 'Boardroom (up to 10 people)'; just the name while the capacity is unknown. */
+/** 'Meeting Room (up to 10 people)'; just the name while the capacity is unknown. */
 function roomOption(room: Room): string {
   const capacity = capacityLabel(room)
   return capacity ? `${room.name} (${capacity.toLowerCase()})` : room.name

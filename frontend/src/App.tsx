@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router'
+import { AdminOnly } from './components/AdminOnly'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { ProtectedLayout } from './components/ProtectedLayout'
 import { CompleteRegistrationPage } from './pages/CompleteRegistrationPage'
@@ -20,6 +21,8 @@ export function App() {
         <Route element={<ProtectedLayout />}>
           <Route index element={<SchedulePage />} />
           <Route path="bookings" element={<MyBookingsPage />} />
+          {/* Office Administrators only; the tab is shown to them alone (AppShell). */}
+          <Route path="admin" element={<AdminOnly />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

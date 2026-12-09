@@ -335,7 +335,7 @@ GET /api/v1/rooms
 [
   {
     "id": "00000000-0000-4000-8000-000000000001",
-    "name": "HQ Meeting Room",
+    "name": "Classroom",
     "capacity": null,
     "description": null,
     "amenities": [],
@@ -352,8 +352,9 @@ GET /api/v1/rooms
 - Rooms are ordered by name, ignoring case (`Alpha`, `beta`, `charlie`), then by id.
 - A room's `id` is the `room_id` to give when booking it (Create a booking).
 - The endpoint is read-only and takes no parameters. Any other method gets `405`.
-  Creating, editing and deactivating rooms come with room administration
-  (`docs/V2_SPEC.md`, B.8, Slice 2).
+  Office Administrators create, edit, deactivate and reactivate rooms through the
+  Admin API (Office Administrators, below). A deactivated room disappears from this
+  list and refuses new bookings; its existing bookings are kept.
 
 ### Times
 
@@ -374,7 +375,7 @@ GET /api/v1/availability?date=2026-12-06
 {
   "date": "2026-12-06",
   "timezone": "Asia/Kuwait",
-  "room_name": "HQ Meeting Room",
+  "room_name": "Classroom",
   "slot_minutes": 30,
   "is_working_day": true,
   "window": { "start_at": "2026-12-06T00:00:00+03:00", "end_at": "2026-12-07T00:00:00+03:00" },
@@ -420,8 +421,8 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data "@booking.jso
 - `room_id` is optional. Without it, or with `null`, the booking is for the HQ room
   (`00000000-0000-4000-8000-000000000001`, created by migration `0006`), so V1 clients
   keep working unchanged. `GET /api/v1/rooms` lists the rooms that can be booked (see
-  Rooms). No endpoint creates rooms yet: until room administration exists
-  (`docs/V2_SPEC.md`, B.8), the HQ room is the only room.
+  Rooms). Office Administrators add rooms (Office Administrators, below); on a
+  fresh database the HQ room is the only one.
 - `attendee_count` is optional: a whole number from 1 to 500 (`"8"`, `8.0` and `true`
   are refused). When given, it must not exceed the room's capacity. While a room's
   capacity is unknown, as the HQ room's is until an admin sets it, any count is
@@ -490,8 +491,9 @@ given; for rows written outside the API, `bookings.room_id` defaults to the HQ r
 
 ## Google Calendar
 
-Optional, and for the local demo only (design G1; the durable designs G2 and G3 are in
-`docs/V2_SPEC.md`, B.5). The three settings under Settings decide whether it runs:
+Optional (design G1.5: stored sync state with automatic retries; the fuller designs G2
+and G3 are in `docs/V2_SPEC.md`, B.5). The three settings under Google Calendar settings
+decide whether it runs:
 
 | Settings in `.env` | Result |
 |---|---|
@@ -523,10 +525,14 @@ Names only; the values live in the local `.env`, which Git ignores. Never commit
 | `GOOGLE_CALENDAR_ID` | The dedicated calendar's ID, from its Google Calendar settings |
 | `GOOGLE_OAUTH_CLIENT_FILE` | Path to Google's OAuth client file (type "Desktop app"). Must be **outside** the repository |
 | `GOOGLE_OAUTH_REFRESH_TOKEN` | A secret. Written to `.env` by `scripts/google_connect.py` |
+| `GOOGLE_CALENDAR_VERIFY_MINUTES` | Optional, default `15`. After a create whose outcome is unknown, how long a cancelled booking's deletion is checked again for an event Google committed late (F3; a heuristic, not a guarantee: Google documents no maximum delay) |
+| `GOOGLE_CALENDAR_CHECK_MINUTES` | Optional, default `60`, `0` = never. How often each upcoming synced event is checked for having been deleted by hand (F2) |
+| `GOOGLE_CALENDAR_RESTORE_DELETED` | Optional, default `false`. `true` restores an event deleted by hand under its own id; `false` marks the booking's sync failed instead. Tested with mocked Google answers only; rehearse on a throwaway calendar first |
 
 With all three set, the API also refuses to start if the client file is inside the
 repository or cannot be used. Its startup log says
-`Google Calendar sync: on (demo mode: sync failures are not stored)` or `... off`.
+`Google Calendar sync: on (state stored; failed attempts retried by the background worker)`
+or `... off`.
 
 ### Connecting, once
 
@@ -546,28 +552,92 @@ describes every step and check.
 
 ### Booking and cancelling
 
-1. **Create** (`POST /api/v1/bookings`): the booking is saved first. Then one call to
-   Google creates its event.
-2. **Cancel** (`DELETE /api/v1/bookings/{id}`): the booking is cancelled first. Then
-   one call deletes its event; an event that is already gone counts as done.
+1. **Create** (`POST /api/v1/bookings`): the booking and a `calendar_sync` row saying
+   "this event must exist" are saved in **one transaction**. Then one attempt is made at
+   once.
+2. **Cancel** (`DELETE /api/v1/bookings/{id}`): the cancellation and "this event must
+   go" are saved in one transaction, then one attempt is made. An event that is already
+   gone counts as done. Cancelling again asks for the deletion again, which is harmless.
 
-Both responses add `calendar_sync`:
+Because the work is committed with the booking, it survives a crash or restart: nothing
+depends on the request finishing. The request waits up to 10 seconds for its attempt;
+if Google is slower, it answers `"pending"` and the attempt finishes in the background.
+
+Booking responses, `GET /api/v1/bookings/mine` and `GET /api/v1/bookings/{id}` carry
+`calendar_sync`:
 
 | Value | Meaning |
 |---|---|
 | `"synced"` | The calendar matches the booking |
-| `"failed"` | It may not match. The booking is saved regardless |
+| `"pending"` | Not yet. Retried automatically |
+| `"failed"` | Retrying stopped (see below). The booking is saved regardless |
 | `"disabled"` | Sync is off |
+| `null` (reads only) | Nothing recorded: a booking from before migration 0009, or made while sync was off |
 
-The calendar never blocks or undoes a booking. The Google calls run on a worker thread
-with an 8-second timeout per request, so a slow Google makes the response slower, never
-wrong.
+The calendar never blocks or undoes a booking. Every Google request has an 8-second
+timeout, and the web app gives up on any API request after 30 seconds.
+
+### Retries and the background worker
+
+Each API process runs one background worker while sync is on. About every 15 seconds it
+takes up to 10 due rows and makes one attempt for each.
+
+- **Backoff:** after a failure the row is retried after 30 s, 1, 2, 5, 10, 15 and then
+  30 minutes (each ±10%, so processes spread out). After **8 attempts** it stops: the
+  row is `"failed"`.
+- **Errors retrying cannot fix stop at once** (`"failed"`): the event id belongs to
+  another booking, the event was deleted by hand, or Google refuses the request as
+  invalid. Network errors, timeouts, 5xx, rate limits and an expired or revoked refresh
+  token are retried.
+- **Several processes or workers are safe.** Before any attempt, a process takes a
+  **lease** on the booking's row in PostgreSQL (an atomic `UPDATE`; workers select rows
+  with `FOR UPDATE SKIP LOCKED`). Only the lease holder can record the outcome. No
+  in-process lock is involved, so it holds across Uvicorn workers, Render instances and
+  restarts.
+- **Recovery after a restart or crash needs nothing:** a lease lasts 3 minutes, far
+  longer than any attempt (at most four requests of 8 seconds). If its process dies, the
+  lease expires and the next worker round takes the row again.
+- **A cancellation during a create:** each change of what is wanted raises the row's
+  revision. A create that finishes after the booking was cancelled is not recorded as
+  done; the deletion follows at once.
+
+The web app shows a note on the booking or cancellation confirmation when the calendar is
+pending or failed, a "Google Calendar" line with **Try again** in the booking's details,
+and a marker in My Bookings. While sync is off it shows nothing about Google.
+
+### Late events
+
+A create can be sent without an answer coming back (a timeout, a dropped connection, or
+the process stopping mid-attempt). Google may then still commit that event later. The
+next attempt uses the same event id, so it can never create a second copy; the risk is
+only after a cancellation, where a late event could outlive the deletion. So once an
+attempt's outcome is unknown, a later deletion is checked again, about 2 minutes after
+it and at the end of `GOOGLE_CALENDAR_VERIFY_MINUTES` (default 15), and a late event is
+deleted. The booking shows "synced" throughout; only these checks are retried. Google
+documents no maximum delay, so this narrows the gap and is **not** a guarantee (F3).
+Tested with mocked Google answers only.
+
+### Events deleted by hand
+
+Every minute the worker checks up to 5 upcoming, confirmed, synced events that were not
+checked within `GOOGLE_CALENDAR_CHECK_MINUTES` (default 60; `0` turns checks off), one
+Google read each. An event deleted in Google Calendar (F2):
+
+- with `GOOGLE_CALENDAR_RESTORE_DELETED=true`, is restored under the same event id;
+- with the default `false`, makes the booking's sync **failed** ("Google Calendar not
+  updated" in My Bookings, and `degraded` in health), so someone notices;
+- if Google no longer knows the id at all, is simply created again.
+
+An event id now holding another booking's event is marked failed, never overwritten. A
+cancellation or a manual retry during a check always wins over the check's result.
+Restoring is tested with mocked Google answers only and has not been seen against the
+real API: rehearse it on a throwaway calendar before turning it on.
 
 ### When sync fails
 
 A failure is logged as a warning with the booking id and a short reason, never a token
-or the event's content. It is **not stored anywhere**, and the web app does not show
-`calendar_sync` yet. The only way to put it right is to retry:
+or the event's content. The same short reason (at most 300 characters) is stored on the
+row as `last_error`. To try again now, and restart the attempt count:
 
 ```
 POST /api/v1/bookings/{id}/calendar-sync
@@ -579,16 +649,27 @@ POST /api/v1/bookings/{id}/calendar-sync
 - **What it does:** brings the event in line with the booking. A confirmed booking gets
   its event (created, or an existing one checked); a cancelled one has its event
   deleted. The booking itself is not changed.
-- **Response:** the booking with a new `calendar_sync`. It is safe to repeat.
+- **Response:** the booking with a new `calendar_sync`. It is safe to repeat. A
+  `"failed"` row also goes back to automatic retries.
 
-Known limits of this demo design:
+For operators (local databases only in this version; never public):
+
+- `scripts/calendar_sync_retry.py --all-failed [--limit N] [--apply]` or
+  `--booking-id ID ...`: puts **failed** rows back to pending (revision + 1, attempts 0,
+  due now; `last_error` kept until the next attempt). Dry run unless `--apply`; at most
+  500 rows; rows locked at that moment are skipped and reported. It calls no one: the
+  workers pick the rows up at their next poll. It can set no other state.
+- `scripts/calendar_sync_status.py`: counts by state, the oldest due work, leases, and
+  the last success. Read-only; prints no ids, titles, people or errors.
+- `GET /api/v1/health` adds `"calendar_sync": "off" | "ok" | "degraded"`, and the
+  worker logs a line of counts every 5 minutes (DEPLOYMENT.md, section 11).
+
+Known limits of this design:
 
 - **Duplicates:** idempotency is best effort; a duplicate event cannot be ruled out
   completely.
 - **Events deleted by hand** in Google Calendar are not recreated: retrying reports
   `"failed"`.
-- **A create and a cancel running at the same moment** can leave an event for a
-  cancelled booking; a retry removes it.
 - **Renaming a room** does not update existing events; each keeps the old location
   until it is retried.
 
@@ -596,8 +677,9 @@ Known limits of this demo design:
 
 - **It is a password.** It gives access to the central account's events: keep it only
   in `.env`, and never paste it into logs, tickets or chat.
-- **No access token is kept.** Each sync exchanges the refresh token for a new access
-  token.
+- **Access tokens are cached in memory** per process until 2 minutes before they
+  expire, keyed by a hash (the refresh token itself is not copied). A `401` from Google
+  drops the cached token and retries once with a new one.
 - **When it expires or is revoked**, sync reports `"failed"`, and the log says to run
   `scripts/google_connect.py` again; run it to issue a new one. If the OAuth consent
   screen is set to the "External" user type with publishing status "Testing", Google
@@ -617,8 +699,76 @@ Known limits of this demo design:
   cancelled through it creates or deletes a real event. Get explicit approval before
   testing against it, or test on an instance started without the `GOOGLE_*` settings,
   where `calendar_sync` is `"disabled"`.
-- **Not for production:** failures are not stored or reconciled. That needs the G2
-  design (an outbox and stored per-event state, with a migration).
+- **Live testing uses a dedicated test account and calendar only,** on an isolated
+  instance, never the development calendar.
+
+### Migration 0009 and production
+
+- **Migration 0009** adds the `calendar_sync` table and changes nothing else. Its
+  downgrade refuses while any row is pending or failed, because dropping the table would
+  forget events that still need creating or deleting.
+- **Neon fingerprints:** `scripts/migrate_neon.py` and its fingerprint describe the 0004
+  schema only, and are not used for 0009 or later: Neon is migrated to 0012 with Alembic
+  directly (DEPLOYMENT.md, section 5).
+- **Production direction (not configured yet):** the refresh token goes in a protected
+  Render environment variable, and the OAuth client JSON in a Render Secret File (whose
+  path is `GOOGLE_OAUTH_CLIENT_FILE`). The token is not stored in the database.
+
+### Migration 0010 (room names)
+
+- Renames rooms **by id, changing only `name`**: `...0001` (the HQ room) becomes
+  **Classroom**; where the demo rooms were seeded, `...0002` Boardroom becomes
+  **Meeting Room** and `...0003` Collaboration Room becomes **Workspace**. Ids,
+  capacities, descriptions, amenities and every booking (cancelled ones included) are
+  unchanged; the migration checksums rooms and bookings before and after and aborts
+  if anything but a name changed.
+- A room missing on a database (the demo rooms exist only where they were seeded) is
+  skipped. A room already renamed by an admin to something else is left as it is. It
+  refuses, changing nothing, if a new name is already taken by another room, or if
+  the HQ room is missing.
+- **Pending:** `...0004` Huddle Room is **not** renamed. Focus Room (quiet work and
+  private calls) needs evidence that the room is physically suitable (enclosure,
+  separation from noisy areas); none is recorded in the project.
+- Downgrade restores the old names (the 0006 to 0008 downgrade guards compare the HQ
+  room with its original name), refusing if an old name was taken meanwhile.
+- `scripts/seed_demo_rooms.py` still targets only the local development database
+  (127.0.0.1:5433, `booking`) at revision **0008**, where that database stays until its
+  owner upgrades it; the pin moves only then. It already inserts the corporate names,
+  which 0010 leaves as they are. Its tests use the disposable test database, at head.
+- Google Calendar events already created keep the old room name as their location
+  until each is retried (see "Known limits" above).
+- After 0010, set `ROOM_NAME=Classroom`: it is the HQ room's name for requests that
+  name no room.
+
+## Office Administrators
+
+Two roles: Employee (everyone; registration always makes one) and Office
+Administrator. Administrators get an **Admin** tab (`/admin`) with all bookings of all
+employees (filters by date, room, status and text), cancelling on someone's behalf
+with a reason the booker sees ("Cancelled by the office"), room creation and editing
+(name, capacity, description, amenities), deactivation and reactivation, utilisation
+per room over office hours, and the audit trail. Employees never see the tab; opening
+`/admin` shows them a notice, and the API answers them `403` whatever they send.
+
+API, all under `/api/v1/admin`, all requiring an administrator (`401` signed out,
+`403` employee), every change audited in the same transaction:
+
+| Method and path | What it does |
+|---|---|
+| `GET /rooms` | Every room, active or not, with its upcoming confirmed bookings |
+| `POST /rooms` | Create a room (`201`; `409` on a name already used, ignoring case) |
+| `PATCH /rooms/{id}` | Change name, capacity, description or amenities (a capacity cannot be removed) |
+| `POST /rooms/{id}/deactivate`, `/activate` | Optional `reason`. The HQ room cannot be deactivated |
+| `GET /bookings` | All bookings: `from`, `to` (office dates), `room_id`, `employee_id`, `status`, `search`, `limit`, `offset` |
+| `POST /bookings/{id}/cancel` | `{"reason": "..."}` (3 to 300 characters). `409` if already cancelled or ended |
+| `GET /utilisation?from=&to=` | Per room: bookings, booked and open minutes within office hours, share, average attendees (at most 92 days) |
+| `GET /audit` | The audit trail, newest first (`target_type`, `target_id`, `limit`, `offset`) |
+| `GET /policies` | The booking rules in force, read-only (they are environment variables) |
+
+`GET /api/v1/auth/me` includes `role` (`employee` or `admin`); the web app uses it only
+to decide what to show. Granting and revoking the role: `scripts/admin_role.py`
+locally (dry run unless `--apply`; one account by exact email; role and audit row in one
+transaction), and on Neon the owner-run SQL in DEPLOYMENT.md, section 12.
 
 ## Tests and checks
 
@@ -758,6 +908,13 @@ cd backend
 | `0006` | `rooms` table, with the HQ room every V1 booking belongs to (capacity unknown until an admin sets it) |
 | `0007` | `bookings.room_id` (default: the HQ room) and `bookings.attendee_count` (NULL when unknown) |
 | `0008` | Overlap constraint scoped to one room, replacing the global one |
+| `0009` | `calendar_sync` table: where each booking's Google Calendar event stands |
+| `0010` | Corporate room names, by fixed id: HQ room to Classroom, and (where seeded) Boardroom to Meeting Room, Collaboration Room to Workspace |
+| `0011` | `calendar_sync.verify_absent_until`: after a create whose outcome is unknown, the window in which a cancelled booking's deletion is checked again for a late event (F3) |
+| `0012` | Office Administrator role (`employees.role`), administrator cancellations (`bookings.cancelled_by`, `cancel_reason`) and the append-only `admin_audit` table. **The head.** |
+
+The downgrade of `0011` refuses while a verification window is open; that of `0012`
+refuses while there is an administrator, an administrator cancellation or an audit row.
 
 The downgrades of `0006` to `0008` refuse, changing nothing, when they would lose data
 (another room, a booking in it, a recorded attendee count, or an edited HQ room).

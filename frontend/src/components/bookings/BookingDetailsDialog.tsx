@@ -1,7 +1,9 @@
 import { useId, useState, type ReactNode } from 'react'
-import { useBooking, useCancelBooking } from '../../api/bookings'
+import { useBooking, useCancelBooking, useRetryCalendarSync } from '../../api/bookings'
 import { errorMessage } from '../../api/client'
 import { useRooms } from '../../api/rooms'
+import type { CalendarSyncStatus } from '../../api/types'
+import { calendarSyncLabel } from '../../lib/calendarSync'
 import { peopleLabel, roomNameFor } from '../../lib/rooms'
 import {
   formatDay,
@@ -21,7 +23,8 @@ import { canCancel, type BookingSummary } from './summary'
 interface BookingDetailsDialogProps {
   booking: BookingSummary
   onClose: () => void
-  onCancelled: (booking: BookingSummary) => void
+  /** calendarSync: where the cancelled booking's Google Calendar event stands. */
+  onCancelled: (booking: BookingSummary, calendarSync: CalendarSyncStatus) => void
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -38,6 +41,7 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
   const [confirming, setConfirming] = useState(false)
   const confirmId = useId()
   const cancel = useCancelBooking()
+  const retry = useRetryCalendarSync()
   const rooms = useRooms()
 
   // The owner can load the full record (description, current status). For
@@ -49,6 +53,8 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
   const endAt = full.data?.end_at ?? booking.end_at
   const roomName = roomNameFor(rooms.data, full.data?.room_id ?? booking.room_id)
   const attendees = full.data ? full.data.attendee_count : booking.attendee_count
+  const calendarSync = full.data?.calendar_sync
+  const calendarLabel = calendarSyncLabel(calendarSync)
 
   const ended = Date.parse(endAt) <= now
   const cancellable = booking.is_mine && canCancel(status, endAt, now)
@@ -74,6 +80,34 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
         <Row label="Status">
           <StatusBadge status={status} ended={ended} inProgress={Date.parse(startAt) <= now} />
         </Row>
+        {/* An Office Administrator cancelled it on the owner's behalf: the reason they gave. */}
+        {full.data?.cancelled_by_office && (
+          <Row label="Cancelled by">
+            The office
+            {full.data.cancel_reason && (
+              <span className="block whitespace-pre-wrap text-ink-secondary">Reason: {full.data.cancel_reason}</span>
+            )}
+          </Row>
+        )}
+        {/* Only the owner's own record has it; not shown when sync is off. */}
+        {booking.is_mine && calendarLabel && (
+          <Row label="Google Calendar">
+            {/* polite: a state reached while the dialog is open (polling, retry) is announced */}
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-live="polite">
+              <span
+                className={calendarSync === 'failed' ? 'font-medium text-danger' : undefined}
+                data-calendar-sync={calendarSync ?? undefined}
+              >
+                {calendarLabel}
+              </span>
+              {(calendarSync === 'failed' || calendarSync === 'pending') && (
+                <Button size="sm" disabled={retry.isPending} onClick={() => retry.mutate(booking.id)}>
+                  {retry.isPending ? 'Trying…' : 'Try again'}
+                </Button>
+              )}
+            </span>
+          </Row>
+        )}
         {booking.is_mine && (
           <Row label="Description">
             {full.isPending && description === undefined ? (
@@ -90,6 +124,17 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
       {cancel.isError && (
         <Alert tone="error" className="mt-4">
           {errorMessage(cancel.error)}
+        </Alert>
+      )}
+      {retry.isError && (
+        <Alert tone="error" className="mt-4">
+          {errorMessage(retry.error)}
+        </Alert>
+      )}
+      {/* Only while it is still true: a later refresh may show the calendar caught up. */}
+      {retry.isSuccess && retry.data.calendar_sync === 'failed' && calendarSync === 'failed' && (
+        <Alert tone="error" className="mt-4">
+          Google Calendar still could not be updated. The booking itself is saved; try again later.
         </Alert>
       )}
 
@@ -119,7 +164,11 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
             <Button
               variant="danger"
               disabled={cancel.isPending}
-              onClick={() => cancel.mutate(booking.id, { onSuccess: () => onCancelled(booking) })}
+              onClick={() =>
+                cancel.mutate(booking.id, {
+                  onSuccess: (cancelled) => onCancelled(booking, cancelled.calendar_sync ?? 'disabled'),
+                })
+              }
               className="w-full sm:w-auto"
             >
               {cancel.isPending ? 'Cancelling…' : 'Yes, cancel booking'}

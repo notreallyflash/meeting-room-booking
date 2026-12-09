@@ -9,14 +9,18 @@ import { Icon } from './ui/Icon'
 
 const PRODUCT_NAME = 'Atrium'
 
-const NAV: { to: string; label: string; end: boolean }[] = [
+type NavItem = { to: string; label: string; end: boolean }
+
+const NAV: NavItem[] = [
   { to: '/', label: 'Room Schedule', end: true },
   { to: '/bookings', label: 'My Bookings', end: false },
 ]
+/** Shown only to Office Administrators; the server checks the role on every admin request. */
+const ADMIN_NAV: NavItem[] = [...NAV, { to: '/admin', label: 'Admin', end: false }]
 
 /** "Room Schedule · Atrium" in the browser tab, back to the plain name on leaving. */
-function usePageTitle(pathname: string) {
-  const page = NAV.find((item) => (item.end ? pathname === item.to : pathname.startsWith(item.to)))
+function usePageTitle(pathname: string, nav: NavItem[]) {
+  const page = nav.find((item) => (item.end ? pathname === item.to : pathname.startsWith(item.to)))
   useEffect(() => {
     document.title = page ? `${page.label} · ${PRODUCT_NAME}` : PRODUCT_NAME
     return () => {
@@ -27,17 +31,19 @@ function usePageTitle(pathname: string) {
 
 /**
  * The product frame: one light, 56px app bar (Clay & Linen).
- * - From 640px: the atrium lockup, the two sections as tabs with a terracotta
+ * - From 640px: the atrium lockup, the sections as tabs (two, or three with Admin
+ *   for an Office Administrator) with a terracotta
  *   underline, and the signed-in employee with Log out on the right. The name and
  *   email are shown from 1200px; below that only the initials (the name stays
  *   available to screen readers).
- * - Below 640px: the same app bar without the tabs; the two sections move to a
+ * - Below 640px: the same app bar without the tabs; the sections move to a
  *   bottom bar within thumb reach, with 56px targets.
  */
 export function AppShell({ employee, children }: { employee: Employee; children: ReactNode }) {
   const logout = useLogout()
   const { pathname } = useLocation()
-  usePageTitle(pathname)
+  const nav = employee.role === 'admin' ? ADMIN_NAV : NAV
+  usePageTitle(pathname, nav)
 
   return (
     <div className="min-h-screen">
@@ -63,7 +69,7 @@ export function AppShell({ employee, children }: { employee: Employee; children:
             aria-label="Main"
             className="fixed inset-x-0 bottom-0 z-30 flex h-14 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] sm:static sm:h-auto sm:gap-0.5 sm:self-stretch sm:border-0 sm:bg-transparent sm:pb-0"
           >
-            {NAV.map((item) => (
+            {nav.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}

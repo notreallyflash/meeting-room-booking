@@ -26,7 +26,7 @@ function availability(day: string, window: [string, string] | null, intervals: I
   return {
     date: day,
     timezone: 'Asia/Kuwait',
-    room_name: 'HQ Meeting Room',
+    room_name: 'Classroom',
     slot_minutes: 30,
     is_working_day: window !== null,
     window: window && {
