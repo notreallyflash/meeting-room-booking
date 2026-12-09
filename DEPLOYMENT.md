@@ -88,8 +88,9 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 | `REGISTRATION_TOKEN_SECRET` | `generateValue` in render.yaml (different random value). |
 | `LOGIN_HASH_CONCURRENCY` | `2` (512 MB instance; one Argon2 check measured 3.0–3.5 s at 0.1 CPU). |
 | `LOGIN_HASH_QUEUE` | `8`, so a burst of sign-ins fails fast with 503 and a retry hint instead of queueing for about 50 s. |
-| `REGISTRATION_ENABLED` | `false` until Brevo delivery is verified (section 7), then `true`. |
-| `MAIL_PROVIDER` | `brevo` |
+| `REGISTRATION_ENABLED` | `false` until Brevo delivery is verified (section 7), then `true`. The code's default is also `false`. |
+| `REGISTRATION_LINK_MINUTES` | Optional, default `30` (at most `1440`): how long an emailed registration link stays valid. Not in `render.yaml`; leave unset. |
+| `MAIL_PROVIDER` | `brevo` (the code's default is `smtp`, which cannot work on Render Free: section 1). |
 | `BREVO_API_KEY` | From Brevo. Secret. |
 | `MAIL_FROM` | `Meeting Room Booking <verified-sender@...>` (section 7). |
 | `MAIL_REPLY_TO` | Optional. One bare address that replies go to, sent as Reply-To. Useful because Brevo replaces a Gmail sender address (section 7). Leave unset for no Reply-To. |
@@ -104,6 +105,26 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 | `GOOGLE_CALENDAR_VERIFY_MINUTES` | Optional, default `15` (5 to 1440). After an event create whose outcome is unknown, how long a cancelled booking's deletion is checked again for an event Google committed late (section 11, F3). |
 | `GOOGLE_CALENDAR_CHECK_MINUTES` | Optional, default `60` (0 to 10080; `0` = never). How often each upcoming synced event is checked for having been deleted in Google Calendar by hand (section 11, F2). |
 | `GOOGLE_CALENDAR_RESTORE_DELETED` | Leave unset (`false`) until the restore has been rehearsed on a throwaway calendar (section 11, F2). |
+
+**Conditions checked at start-up** (the API refuses to start, naming the settings
+but never their values):
+* **Registration.** With `REGISTRATION_ENABLED=true`, these must all be set:
+  * `REGISTRATION_TOKEN_SECRET`, `APP_BASE_URL` and `MAIL_FROM`;
+  * with `MAIL_PROVIDER=brevo`, also `BREVO_API_KEY`;
+  * with `smtp`, also `SMTP_HOST`, `SMTP_USERNAME` and `SMTP_PASSWORD`.
+
+  While it is `false`, no mail setting is used and no email is sent.
+  `REGISTRATION_EMAIL_DOMAINS`, `REGISTRATION_LINK_MINUTES` and `MAIL_REPLY_TO` are
+  optional.
+* **Google Calendar sync** is on only when all three of `GOOGLE_CALENDAR_ID`,
+  `GOOGLE_OAUTH_CLIENT_FILE` and `GOOGLE_OAUTH_REFRESH_TOKEN` are set.
+  * An empty value counts as unset.
+  * Setting only some of them stops the API at start-up.
+  * With all three set, the client file must be outside the repository and must
+    load.
+  * `GOOGLE_CALENDAR_VERIFY_MINUTES`, `GOOGLE_CALENDAR_CHECK_MINUTES` and
+    `GOOGLE_CALENDAR_RESTORE_DELETED` matter only while sync is on. Restoring
+    deleted events stays off (`false`) unless it is set explicitly.
 
 `FRONTEND_DIST_DIR` and `PORT` are set by the Dockerfile. Do not set
 `TEST_DATABASE_URL` on Render.
@@ -316,9 +337,27 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
   first real connection (`/api/v1/health` reporting `database: ok`, or
   `alembic current` in section 5).
 * The Neon project uses **PostgreSQL 18.7** (local development uses 16; both are
-  supported, see the versions note at the top). The exclusion constraint uses
-  core PostgreSQL only (GiST on `tstzrange`): no extension such as `btree_gist`
-  is needed.
+  supported, see the versions note at the top).
+* **The `btree_gist` extension is needed from migration 0005 on.** The original
+  0004 schema does not need it: its overlap constraint covers all bookings with a
+  GiST exclusion on `tstzrange` alone, which core PostgreSQL supports. The release
+  target, 0012, does need it:
+  * **0005** runs `CREATE EXTENSION btree_gist WITH SCHEMA public`, only if the
+    extension is missing. An extension that is already installed is used as it is.
+  * **0008** replaces that constraint with a room-scoped one,
+    `EXCLUDE USING gist (room_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&)`
+    on confirmed bookings, so two bookings may overlap only in different rooms.
+    The `room_id WITH =` part needs `btree_gist`'s GiST operator class for `uuid`
+    (`btree_gist` 1.5 or later).
+
+  `btree_gist` is a trusted extension: a role with CREATE on the database can
+  install it without being a superuser. Before any migration, the owner-run
+  read-only preflight (kept outside this repository) checks one of two cases:
+  * the extension is already installed and provides the `uuid` operator class;
+  * or it is available in version 1.5 or later, it is trusted (or the role is a
+    superuser), and the role has CREATE on the database.
+
+  Section 5's stop rules include the CREATE-on-the-database condition.
 * Timestamps are `timestamptz` and stored in UTC; nothing depends on the server's
   time zone.
 
@@ -603,17 +642,97 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 
 ## 9. Order of operations
 
-1. Review this branch, commit it, then push it (with your approval).
-2. Neon project: created with PostgreSQL 18.7 in Neon's Frankfurt region (matching Render's `region: frankfurt`) and verified compatible (versions note at the top). Copy its **direct** URL.
-3. Back up the local database, then run Alembic against Neon (section 5) and optionally copy data (section 6).
-4. Create the Render service from `render.yaml` (Blueprint) or by hand with the same settings. The region (Frankfurt) cannot be changed later, and auto-deploy is off (`autoDeployTrigger: "off"`), so each deploy is started by hand.
-5. After the first deploy:
-   * set `CORS_ORIGINS`/`APP_BASE_URL` to the assigned origin, copied from the service page (it may carry a suffix such as `-zzjb`);
-   * leave `CLIENT_IP_HEADER` unset at first, then enable and verify it as in section 3 (never set `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`);
-   * check `/api/v1/health/live` and `/api/v1/health` (`database: ok`). The health check does not log why the database is `unavailable`; the reason appears in Render's log at the first request that needs the database (a sign-in then fails with 500). `root certificate file ... does not exist` means `PGSSLROOTCERT` is missing, `CERTIFICATE_VERIFY_FAILED` that it names the wrong file or the URL's host is wrong (section 4). `relation "employees" does not exist` means the schema was not created (section 5). `connection is insecure (try using 'sslmode=require')` means `ssl=verify-full` did not reach the driver (section 4); the start-up `Database TLS:` line shows what it received. The database check waits at most 2 s, so the first call after Neon has been idle can report `unavailable` while Neon resumes: repeat it once. Fix the setting; never weaken `ssl=verify-full`.
-6. Set up Brevo and run the delivery test (section 7), then decide on `REGISTRATION_ENABLED`.
-7. Make the first Office Administrator (section 12), sign in as them and open Admin.
-8. Rehearse the demo once from a phone and from another network.
+The infrastructure already exists:
+* the Neon project (PostgreSQL 18.7, Frankfurt);
+* **the Render service**, `https://meeting-room-booking-zzjb.onrender.com`. It was
+  created once and runs an earlier deploy, not this branch. **Do not create another
+  service or apply the Blueprint again.** A second free service would also share
+  the workspace's free hours (section 1).
+
+Steps 1 and 2 are done. Nothing from step 3 on has been done: each is run by the
+owner, in this order, and none may be skipped.
+
+1. **Done: release commit.** The release is on `feat/g15-calendar-sync` and pushed
+   (the release commit `b04715d` and documentation commits after it).
+2. **Done: pull request.** PR #1, `feat/g15-calendar-sync` into
+   `deploy/render-neon-brevo`, is open and **not merged**.
+3. **Neon backup and rehearsal branches.** In the Neon console, check that
+   `backup-before-0012` and `rehearsal-0012` both exist and were both created from
+   production `main`. If not, create them (section 5, step 2). The backup branch is
+   never touched.
+4. **Owner-run read-only preflight of production `main`.** It runs from the
+   owner's laptop and is kept outside this repository. It reads catalog metadata
+   and yes/no data checks in a read-only transaction that is always rolled back, and
+   changes nothing. Its best result is *eligible for rehearsal*. A STOP ends the
+   procedure until it is explained.
+5. **Rehearse 0012 on `rehearsal-0012`.** Run `alembic upgrade 0012` against the
+   rehearsal branch's direct URL (section 5, step 3), then the read-only checks
+   under it.
+6. **Explicit approval** for the production migration, after review of the
+   preflight and rehearsal results.
+7. **Migrate production `main` to 0012** (section 5, step 3), with the Render
+   service suspended or idle. Then `alembic current` must show `0012 (head)`; run
+   the read-only checks under section 5, step 3.
+8. **Confirm that the live Render service has Auto-Deploy off** (service
+   Settings). `render.yaml` says `autoDeployTrigger: "off"`, but the live service's
+   own setting is what counts, and the repository cannot show it. If auto-deploy is
+   on, merging in step 9 would deploy the new code at once.
+9. **Merge PR #1** into `deploy/render-neon-brevo`, only after step 7: this code
+   fails on an older schema (section 5).
+10. **Deploy by hand to the existing service** (Manual Deploy, latest commit).
+    * `CORS_ORIGINS` and `APP_BASE_URL` must equal the `-zzjb` origin exactly
+      (section 2).
+    * `ROOM_NAME` must be `Classroom`.
+    * `REGISTRATION_ENABLED` stays `false`.
+    * The `GOOGLE_*` settings stay unset (section 11).
+    * `CLIENT_IP_HEADER` stays unset until section 3 is verified; never set
+      `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`.
+11. **Smoke tests.** A green health check proves nothing about the schema (see
+    "Health checks are not schema checks" below).
+    * `/api/v1/health/live` answers 200.
+    * `/api/v1/health` reports `database: ok`. The first call after Neon has been
+      idle can report `unavailable` while Neon resumes: repeat it once.
+    * Sign in as an employee.
+    * Open the schedule, book a free test slot, then cancel the booking.
+    * Check that `/admin` shows the employee a notice and that the Admin API
+      answers 403.
+
+    The health check does not log why the database is `unavailable`. The reason
+    appears in Render's log at the first request that needs the database: a
+    sign-in then fails with 500.
+
+    | Log message | Meaning |
+    |---|---|
+    | `root certificate file ... does not exist` | `PGSSLROOTCERT` is missing (section 4). |
+    | `CERTIFICATE_VERIFY_FAILED` | `PGSSLROOTCERT` names the wrong file, or the URL's host is wrong (section 4). |
+    | `relation "..." does not exist` or `column employees.role does not exist` (or another missing column) | The schema is not at 0012 (section 5). |
+    | `connection is insecure (try using 'sslmode=require')` | `ssl=verify-full` did not reach the driver (section 4). The start-up `Database TLS:` line shows what it received. |
+
+    Fix the setting; never weaken `ssl=verify-full`.
+12. **Provision the first Office Administrator** (section 12). Then sign in as
+    them, open Admin, and check that the rooms, bookings and audit views load.
+13. **Verify Brevo delivery** (section 7). Only then, with approval, set
+    `REGISTRATION_ENABLED=true` and test a registration end to end.
+
+Afterwards, optionally:
+* enable `CLIENT_IP_HEADER` as in section 3;
+* rehearse the demo once from a phone and from another network (section 8).
+
+Google Calendar sync stays off until section 11 has been worked through.
+
+**Health checks are not schema checks.**
+* `/api/v1/health/live` is liveness only. It answers 200 as soon as the process
+  serves requests and never touches the database. Render's health check uses it.
+* `/api/v1/health` adds one `SELECT 1`, waiting at most 2 s, and a one-word
+  calendar sync state. It shows that the database can be reached, and nothing more.
+* Neither reads `alembic_version` or any table, and the API does not check the
+  revision at start-up. Both stay green on a database at 0004, or on one with no
+  tables at all.
+* So **neither proves that migration 0012 is installed**: only the real sign-in,
+  booking and administrator tests of steps 11 and 12 do.
+  * Signing in reads `employees.role` (0012).
+  * Every booking answer reads `calendar_sync` (0009 and 0011).
+  * Admin reads `admin_audit` (0012).
 
 ## 10. Open findings kept for a business decision
 

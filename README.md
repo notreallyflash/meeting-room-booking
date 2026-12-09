@@ -271,11 +271,28 @@ Details:
 - While registration is off, `/auth/register` and `/auth/register/complete` answer 404 and
   the Sign in page shows no Sign up link.
 
-**Required settings when it is on** (the API will not start without them, and never
-prints links instead of sending them): `REGISTRATION_TOKEN_SECRET`, `APP_BASE_URL` (the
-frontend's origin, also listed in `CORS_ORIGINS`; `https://` except on localhost),
-`SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM`.
-Mail is sent with STARTTLS and a verified certificate.
+**Required settings when it is on.** The API will not start without them, and never
+prints links instead of sending them.
+* Always:
+  * `REGISTRATION_TOKEN_SECRET`;
+  * `APP_BASE_URL`: the frontend's origin, also listed in `CORS_ORIGINS`, and
+    `https://` except on localhost;
+  * `MAIL_FROM`.
+* With `MAIL_PROVIDER=smtp` (the default): `SMTP_HOST`, `SMTP_USERNAME` and
+  `SMTP_PASSWORD`. `SMTP_PORT` defaults to 587. Mail is sent with STARTTLS and a
+  verified certificate.
+* With `MAIL_PROVIDER=brevo`: `BREVO_API_KEY`. This is Brevo's HTTPS email API, for
+  hosts that block SMTP, such as Render Free (DEPLOYMENT.md, section 7). There is no
+  fallback from one provider to the other.
+
+**Optional:**
+* `REGISTRATION_LINK_MINUTES`: how long a link stays valid. Default 30, at most 1440.
+* `MAIL_REPLY_TO`: one address that replies go to, sent as Reply-To by both
+  providers.
+* `REGISTRATION_EMAIL_DOMAINS`, `REGISTRATION_MAX_PER_EMAIL` and
+  `REGISTRATION_MAX_PER_IP` (above).
+
+While `REGISTRATION_ENABLED` is `false` (the default), none of these is used.
 
 **Gmail for a demonstration.** Use a dedicated Gmail account for the project, not a
 personal one:
@@ -843,6 +860,10 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `WORKING_DAYS` | no | Bookable weekdays, e.g. `sun,mon,tue,wed,thu` (at least one if set) |
 | `MAX_BOOKING_MINUTES` | no | Longest single booking (no more than `MAX_BOOKING_DURATION_HOURS` × 60) |
 | `MAX_ADVANCE_DAYS` | no | How far ahead bookings are allowed (at most 36,500) |
+| `REGISTRATION_ENABLED` | no | Self-service registration (default `false`). When `true`, `REGISTRATION_TOKEN_SECRET`, `APP_BASE_URL`, `MAIL_FROM` and the mail provider's settings are required (see Registration) |
+| `REGISTRATION_*`, `MAIL_PROVIDER`, `MAIL_FROM`, `MAIL_REPLY_TO`, `BREVO_API_KEY`, `SMTP_*` | only with registration on | Registration limits and outgoing email (see Registration) |
+| `GOOGLE_*` | no | Google Calendar sync, off unless `GOOGLE_CALENDAR_ID`, `GOOGLE_OAUTH_CLIENT_FILE` and `GOOGLE_OAUTH_REFRESH_TOKEN` are all set; setting only some stops the API (see Google Calendar settings) |
+| `FRONTEND_DIST_DIR`, `API_DOCS_ENABLED`, `HSTS_SECONDS` | no | Hosting: serve the built web app, API docs on/off, HSTS (DEPLOYMENT.md) |
 
 The API refuses to start if a value is invalid. Restart it after changing `.env`.
 
@@ -921,10 +942,12 @@ The downgrades of `0006` to `0008` refuse, changing nothing, when they would los
 
 ## Production deployment checklist
 
-> **These are deployment requirements, not something this repository sets up or has
-> verified.** The repository has no Dockerfile, reverse-proxy, TLS or hosting
-> configuration; only the development database (`docker-compose.yml`) exists. Each item
-> below must be configured and checked in the real hosting environment.
+> **These are requirements for running the API on a server you manage yourself.** The
+> hosted deployment this project uses (Render, Neon and Brevo, built from this
+> repository's `Dockerfile` and `render.yaml`) is described in **DEPLOYMENT.md**, which
+> takes precedence for it. Its order of operations is in section 9, and its proxy
+> settings (`--proxy-headers` with no trusted remote proxy) are in section 3. For any
+> other host, each item below must be configured and checked in that environment.
 
 ### Settings
 
