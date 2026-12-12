@@ -1,15 +1,18 @@
 """The availability endpoint: one day's schedule."""
 
+import uuid
 from datetime import timedelta
 
 import pytest
 from httpx import AsyncClient
 
 from app.models import Employee
+from app.rooms import HQ_ROOM_ID, HQ_ROOM_NAME
 from tests.conftest import (
     BookingFactory,
     ClientFactory,
     EmployeeFactory,
+    RoomFactory,
     SettingsSetter,
     at,
     base_day,
@@ -145,6 +148,29 @@ async def test_own_bookings_are_flagged(as_layla: AsyncClient, as_omar: AsyncCli
     ]
 
 
+async def test_only_the_hq_room_appears_in_the_schedule(
+    as_layla: AsyncClient,
+    layla: Employee,
+    make_booking: BookingFactory,
+    make_room: RoomFactory,
+) -> None:
+    """Another room's bookings, even at the same time, never reach the V1 schedule."""
+    other = await make_room()
+    await make_booking(layla, at(10), at(11), title="HQ meeting")
+    await make_booking(layla, at(10), at(11), title="Other room", room_id=other.id)
+    await make_booking(layla, at(14), at(15), title="Other room later", room_id=other.id)
+
+    schedule = await day_schedule(as_layla)
+
+    assert [b["title"] for b in schedule["bookings"]] == ["HQ meeting"]
+    assert shape(schedule) == [
+        ("00:00", "10:00", "free"),
+        ("10:00", "11:00", "booked"),
+        ("11:00", "00:00", "free"),
+    ]
+    assert schedule["room_name"] == "Test Room"  # still ROOM_NAME, not the database name
+
+
 async def test_cancelled_booking_no_longer_blocks_availability(as_layla: AsyncClient) -> None:
     created = await as_layla.post(
         BOOKINGS, json={"title": "Off", "start_at": iso(at(10)), "end_at": iso(at(11))}
@@ -257,3 +283,167 @@ async def test_dates_outside_the_supported_range_are_rejected(
 
     assert response.status_code == 422
     assert "between 2000-01-01 and 2100-12-31" in response.json()["detail"]
+
+
+# One room's schedule: ?room_id= (the V2 bridge until GET /calendar). Every test above
+# runs without room_id, and so checks that the V1 response is unchanged.
+
+ROOM_NOT_FOUND = {"detail": "Room not found."}
+
+
+async def room_schedule(client: AsyncClient, room_id: object, day: int = 0) -> dict:
+    target = base_day() + timedelta(days=day)
+    response = await client.get(
+        AVAILABILITY, params={"date": target.isoformat(), "room_id": str(room_id)}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_room_shows_only_its_own_confirmed_bookings(
+    as_layla: AsyncClient,
+    layla: Employee,
+    make_booking: BookingFactory,
+    make_room: RoomFactory,
+) -> None:
+    board = await make_room(name="Board Room", capacity=12)
+    await make_booking(layla, at(10), at(11), title="HQ meeting")
+    await make_booking(layla, at(10), at(11), title="Board meeting", room_id=board.id)
+    await make_booking(layla, at(14), at(15), title="Board later", room_id=board.id)
+    await make_booking(
+        layla, at(16), at(17), title="Board cancelled", room_id=board.id, status="cancelled"
+    )
+
+    schedule = await room_schedule(as_layla, board.id)
+
+    assert schedule["room_name"] == "Board Room"  # the stored name, as GET /rooms shows it
+    assert [b["title"] for b in schedule["bookings"]] == ["Board meeting", "Board later"]
+    assert shape(schedule) == [
+        ("00:00", "10:00", "free"),
+        ("10:00", "11:00", "booked"),
+        ("11:00", "14:00", "free"),
+        ("14:00", "15:00", "booked"),
+        ("15:00", "00:00", "free"),
+    ]
+
+
+async def test_the_same_time_booked_in_two_rooms_shows_in_each_room_only(
+    as_layla: AsyncClient, as_omar: AsyncClient, make_room: RoomFactory
+) -> None:
+    board = await make_room(name="Board Room", capacity=12)
+    focus = await make_room(name="Focus Room", capacity=4)
+    in_board = await as_omar.post(
+        BOOKINGS,
+        json={
+            "title": "Budget review",
+            "description": "Sensitive salary figures",
+            "start_at": iso(at(10)),
+            "end_at": iso(at(11)),
+            "room_id": str(board.id),
+        },
+    )
+    in_focus = await as_layla.post(
+        BOOKINGS,
+        json={
+            "title": "One to one",
+            "start_at": iso(at(10)),
+            "end_at": iso(at(11)),
+            "room_id": str(focus.id),
+        },
+    )
+    assert in_board.status_code == in_focus.status_code == 201
+
+    board_day = await room_schedule(as_layla, board.id)
+    focus_day = await room_schedule(as_layla, focus.id)
+
+    # The same fields as the V1 schedule: no email, description or employee id.
+    assert board_day["bookings"] == [
+        {
+            "id": in_board.json()["id"],
+            "title": "Budget review",
+            "start_at": iso(at(10)),
+            "end_at": iso(at(11)),
+            "booked_by": "Omar Test",
+            "is_mine": False,
+        }
+    ]
+    assert focus_day["bookings"] == [
+        {
+            "id": in_focus.json()["id"],
+            "title": "One to one",
+            "start_at": iso(at(10)),
+            "end_at": iso(at(11)),
+            "booked_by": "Layla Test",
+            "is_mine": True,
+        }
+    ]
+    booked_ten_to_eleven = [
+        ("00:00", "10:00", "free"),
+        ("10:00", "11:00", "booked"),
+        ("11:00", "00:00", "free"),
+    ]
+    assert shape(board_day) == shape(focus_day) == booked_ten_to_eleven
+    assert (await day_schedule(as_layla))["bookings"] == []  # the HQ room is still free
+
+
+async def test_the_hq_room_id_gives_the_default_schedule_under_the_stored_name(
+    as_layla: AsyncClient,
+    layla: Employee,
+    make_booking: BookingFactory,
+    make_room: RoomFactory,
+) -> None:
+    elsewhere = await make_room()
+    await make_booking(layla, at(10), at(11), title="HQ meeting")
+    await make_booking(layla, at(12), at(13), title="Elsewhere", room_id=elsewhere.id)
+
+    default = await day_schedule(as_layla)
+    explicit = await room_schedule(as_layla, HQ_ROOM_ID)
+
+    assert default["room_name"] == "Test Room"  # ROOM_NAME, unchanged without room_id
+    assert explicit["room_name"] == HQ_ROOM_NAME
+    assert {**explicit, "room_name": None} == {**default, "room_name": None}
+
+
+@pytest.mark.parametrize("room", ["unknown", "inactive"])
+async def test_an_unknown_or_inactive_room_is_not_found(
+    as_layla: AsyncClient,
+    layla: Employee,
+    make_booking: BookingFactory,
+    make_room: RoomFactory,
+    room: str,
+) -> None:
+    if room == "unknown":
+        room_id = uuid.uuid4()
+    else:
+        inactive = await make_room(is_active=False)
+        await make_booking(layla, at(10), at(11), title="Before it closed", room_id=inactive.id)
+        room_id = inactive.id
+
+    response = await as_layla.get(
+        AVAILABILITY, params={"date": base_day().isoformat(), "room_id": str(room_id)}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == ROOM_NOT_FOUND
+
+
+@pytest.mark.parametrize("value", ["not-a-uuid", "7", ""])
+async def test_a_malformed_room_id_is_rejected(as_layla: AsyncClient, value: str) -> None:
+    response = await as_layla.get(
+        AVAILABILITY, params={"date": base_day().isoformat(), "room_id": value}
+    )
+
+    assert response.status_code == 422
+
+
+async def test_a_room_schedule_requires_authentication(
+    client: AsyncClient, make_room: RoomFactory
+) -> None:
+    """401 whether or not the room exists, so signed-out callers learn nothing about rooms."""
+    room = await make_room()
+
+    for room_id in (room.id, uuid.uuid4()):
+        response = await client.get(
+            AVAILABILITY, params={"date": base_day().isoformat(), "room_id": str(room_id)}
+        )
+        assert response.status_code == 401

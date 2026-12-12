@@ -330,7 +330,7 @@ test('finishing registration leads to Sign in, where the new account works', asy
 test('a wrong password for a registered account is refused like any other', async () => {
   const api = signedOutWithRegistration()
   api.state.registered.push({
-    employee: { id: '44444444-4444-4444-8444-444444444444', full_name: 'Sara', email: 'sara@example.com' },
+    employee: { id: '44444444-4444-4444-8444-444444444444', full_name: 'Sara', email: 'sara@example.com', role: 'employee' },
     password: NEW_PASSWORD,
   })
   const { user } = renderApp('/login')

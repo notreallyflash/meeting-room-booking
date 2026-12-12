@@ -1,5 +1,7 @@
 """FastAPI application entry point. Run with: uvicorn app.main:app --reload"""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -7,11 +9,13 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, availability, bookings, health, registration
+from app import calendar_sync
+from app.api import admin, auth, availability, bookings, health, registration, rooms
 from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
-from app.db import database_tls_summary
+from app.db import database_tls_summary, get_sessionmaker
 from app.frontend import install_frontend
+from app.google_calendar import CalendarError, get_calendar_sync, load_oauth_client
 from app.origin_check import OriginCheckMiddleware
 from app.security_headers import SecurityHeadersMiddleware
 
@@ -35,10 +39,44 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             "REGISTRATION_ENABLED=true needs these settings too: "
             f"{', '.join(missing)} (see README, Registration)."
         )
+    # Google Calendar sync starts only with a usable client file, so a mistake shows
+    # now rather than as "failed" on every booking. The error never quotes the file.
+    if settings.google_calendar_enabled and settings.google_oauth_client_file is not None:
+        try:
+            load_oauth_client(settings.google_oauth_client_file)
+        except CalendarError as error:
+            raise RuntimeError(f"{error} (see README, Google Calendar).") from None
     # Through uvicorn's logger so it appears next to its start-up lines. Holds no
     # host, user, password or URL (see database_tls_summary).
-    logging.getLogger("uvicorn.error").info(database_tls_summary(settings.database_url))
-    yield
+    logger = logging.getLogger("uvicorn.error")
+    logger.info(database_tls_summary(settings.database_url))
+    logger.info(
+        "Google Calendar sync: %s",
+        "on (state stored; failed attempts retried by the background worker)"
+        if settings.google_calendar_enabled
+        else "off",
+    )
+    # Every API process runs one worker; database leases keep them from working on
+    # the same booking at once (app.calendar_sync).
+    worker = None
+    calendar_sync.configure(
+        verify_window_minutes=settings.google_calendar_verify_minutes,
+        check_every_minutes=settings.google_calendar_check_minutes,
+    )
+    if settings.google_calendar_enabled:
+        worker = asyncio.create_task(
+            calendar_sync.worker(get_sessionmaker(), get_calendar_sync(settings))
+        )
+    try:
+        yield
+    finally:
+        if worker is not None:
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
+        # Attempts that outlived their requests finish (or time out) before shutdown;
+        # any that cannot are taken up again once their lease expires.
+        await calendar_sync.drain()
 
 
 def create_app() -> FastAPI:
@@ -74,6 +112,8 @@ def create_app() -> FastAPI:
     api.include_router(registration.router)
     api.include_router(availability.router)
     api.include_router(bookings.router)
+    api.include_router(rooms.router)
+    api.include_router(admin.router)
     app.include_router(api)
 
     # Hosted deployment: the built web app from the same origin (see app/frontend.py).

@@ -47,9 +47,10 @@ async def test_normal_api_responses_carry_the_headers(signed_in: AsyncClient) ->
             json={"title": "Sync", "start_at": at(10).isoformat(), "end_at": at(11).isoformat()},
         ),
         await signed_in.get("/api/v1/bookings/mine"),
+        await signed_in.get("/api/v1/rooms"),
     ]
 
-    assert [r.status_code for r in responses] == [200, 200, 200, 201, 200]
+    assert [r.status_code for r in responses] == [200, 200, 200, 201, 200, 200]
     for response in responses:
         assert_security_headers(response)
 

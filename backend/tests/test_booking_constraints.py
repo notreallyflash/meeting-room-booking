@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.models import Booking
 from tests.conftest import EmployeeFactory, at
 
-OVERLAP_CONSTRAINT = "ex_bookings_no_overlap"
+OVERLAP_CONSTRAINT = "ex_bookings_room_no_overlap"  # room-scoped since 0008
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ async def test_overlap_constraint_exists_as_a_partial_gist_exclusion(db: AsyncSe
         {"name": OVERLAP_CONSTRAINT},
     )
 
-    assert definition.startswith("EXCLUDE USING gist")
+    assert definition.startswith("EXCLUDE USING gist (room_id WITH =, ")
     assert "tstzrange(start_at, end_at, '[)'" in definition
     assert "WITH &&" in definition
     assert "WHERE ((status = 'confirmed'" in definition

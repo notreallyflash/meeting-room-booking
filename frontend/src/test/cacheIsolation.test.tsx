@@ -43,6 +43,15 @@ async function signIn(user: UserEvent, email: string) {
   await user.click(screen.getByRole('button', { name: 'Sign in' }))
 }
 
+/**
+ * The day's schedule is on screen, not just the page: the heading renders before any
+ * data, and the day is requested only once the room list has arrived.
+ */
+async function scheduleLoaded() {
+  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await screen.findByRole('list', { name: 'Legend' })
+}
+
 /** The query keys still in the cache. */
 function cachedKeys(queryClient: QueryClient): unknown[][] {
   return queryClient
@@ -259,9 +268,9 @@ test('when another tab signs someone else in, A’s schedule stays hidden until 
   const api = createFakeApi()
   api.addBooking({ title: STANDUP, start_at: at(TODAY, '13:00'), end_at: at(TODAY, '14:00') })
   renderApp('/')
-  expect(await screen.findByRole('button', { name: new RegExp(STANDUP) })).toHaveTextContent(
-    'Layla Test (you)',
-  )
+  const asSeenByLayla = await screen.findByRole('button', { name: new RegExp(STANDUP) })
+  expect(asSeenByLayla).toHaveTextContent('Yours')
+  expect(asSeenByLayla).toHaveAccessibleName(new RegExp('your booking'))
 
   api.switchEmployeeElsewhere(OMAR) // the shared cookie now belongs to Omar
   const releaseIdentity = api.hold('GET', '/auth/me')
@@ -288,7 +297,8 @@ test('when another tab signs someone else in, A’s schedule stays hidden until 
   releaseSchedule()
   const asSeenByOmar = await screen.findByRole('button', { name: new RegExp(STANDUP) })
   expect(asSeenByOmar).toHaveTextContent('Layla Test')
-  expect(asSeenByOmar).not.toHaveTextContent('(you)') // B's view, not A's cached one
+  expect(asSeenByOmar).not.toHaveTextContent('Yours') // B's view, not A's cached one
+  expect(asSeenByOmar).toHaveAccessibleName(new RegExp('booked by Layla Test'))
 })
 
 test('when another tab signs someone else in, B never sees A’s private bookings', async () => {
@@ -350,7 +360,7 @@ test('returning as the same employee shows the same data again without reloading
 test('the schedule still refreshes on return, but only after the identity is confirmed', async () => {
   const api = createFakeApi()
   renderApp('/')
-  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await scheduleLoaded()
   vi.setSystemTime(new Date(Date.parse(NOW) + 16_000)) // the schedule is now stale
   const scheduleRequests = api.callsTo('GET', '/availability').length
   const releaseIdentity = api.hold('GET', '/auth/me')
@@ -371,7 +381,7 @@ test('the schedule still refreshes on return, but only after the identity is con
 test('several focus events in a row share one identity check', async () => {
   const api = createFakeApi()
   renderApp('/')
-  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await scheduleLoaded()
   const identityChecks = api.callsTo('GET', '/auth/me').length
   const releaseIdentity = api.hold('GET', '/auth/me')
 
@@ -490,7 +500,7 @@ test('after a failed check, a Try again that finds no session signs out properly
 test('repeated returns while the check is failing still share one identity check', async () => {
   const api = createFakeApi()
   renderApp('/')
-  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await scheduleLoaded()
   const identityChecks = api.callsTo('GET', '/auth/me').length
   api.fail('GET', '/auth/me', 'network', 'always')
   const releaseIdentity = api.hold('GET', '/auth/me')
@@ -586,7 +596,7 @@ test('leaving the window while a Try again is pending: its success does not reac
 test('a window left before its check fails stays paused, and the next return checks again', async () => {
   const api = createFakeApi()
   renderApp('/')
-  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await scheduleLoaded()
   vi.setSystemTime(new Date(Date.parse(NOW) + 16_000))
   const scheduleRequests = api.callsTo('GET', '/availability').length
   api.fail('GET', '/auth/me', 'network', 'once')
@@ -610,7 +620,7 @@ test('a window left before its check fails stays paused, and the next return che
 test('a visible but unfocused window does not resume refreshes until it really gets focus', async () => {
   const api = createFakeApi()
   renderApp('/')
-  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await scheduleLoaded()
   vi.setSystemTime(new Date(Date.parse(NOW) + 16_000)) // the schedule would refresh on focus
   const scheduleRequests = api.callsTo('GET', '/availability').length
   const identityChecks = api.callsTo('GET', '/auth/me').length
@@ -639,7 +649,7 @@ test('a visible but unfocused window does not resume refreshes until it really g
 test('becoming visible without focus during a pending check stops it restoring focus', async () => {
   const api = createFakeApi()
   renderApp('/')
-  await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
+  await scheduleLoaded()
   vi.setSystemTime(new Date(Date.parse(NOW) + 16_000))
   const scheduleRequests = api.callsTo('GET', '/availability').length
   const releaseIdentity = api.hold('GET', '/auth/me')

@@ -1,4 +1,4 @@
-/** What the room is doing now, in words, from the day's API intervals and bookable ranges. */
+/** What the room is doing now, in words (the Atrium design's wording), from the day's API intervals and bookable ranges. */
 
 import type { Availability } from '../api/types'
 import type { Range } from './schedule'
@@ -42,16 +42,24 @@ export function roomStatus(data: Availability, ranges: Range[], now: number, isT
       // Until it can actually be booked again: the first bookable time after the booked
       // stretch (the same as its end, unless what follows is too short to book).
       const next = ranges.find((range) => range.start >= bookedUntil)
-      return { tone: 'busy', label: `In use until ${formatEndTime(next?.start ?? bookedUntil)}` }
+      return { tone: 'busy', label: `Booked until ${formatEndTime(next?.start ?? bookedUntil)}` }
     }
     const current = data.intervals.find(
       (interval) => Date.parse(interval.start_at) <= now && now < Date.parse(interval.end_at),
     )
     const availableNow = ranges.find((range) => range.start <= now + 30 * 60_000 && now < range.end)
     if (current?.status === 'free' && availableNow) {
-      return { tone: 'available', label: `Available now until ${formatEndTime(availableNow.end)}` }
+      return { tone: 'available', label: `Free until ${formatEndTime(availableNow.end)}` }
     }
   }
-  if (ranges.length === 0) return { tone: 'neutral', label: 'Fully booked' }
-  return { tone: 'available', label: `Available from ${formatTime(ranges[0].start)}` }
+  if (ranges.length === 0) {
+    // Today, once no slot of the window can still start (office hours over, or the last
+    // slot of the day already begun), the room is closed, not booked: "Fully booked" is
+    // only for a day whose remaining bookable time is taken.
+    if (isToday && data.window && now > Date.parse(data.window.end_at) - data.slot_minutes * 60_000) {
+      return { tone: 'neutral', label: 'Closed for today' }
+    }
+    return { tone: 'neutral', label: 'Fully booked' }
+  }
+  return { tone: 'available', label: `Free from ${formatTime(ranges[0].start)}` }
 }

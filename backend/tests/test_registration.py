@@ -182,6 +182,7 @@ async def test_following_the_link_creates_an_ordinary_employee_who_can_sign_in(
     assert employee is not None
     assert employee.full_name == "Sara Supervisor"
     assert employee.is_active
+    assert employee.role == "employee"  # never an Office Administrator (migration 0012)
     assert employee.password_hash.startswith("$argon2id$")
     assert NEW_PASSWORD not in employee.password_hash
 
@@ -824,3 +825,19 @@ async def test_the_smtp_sender_uses_verified_starttls_then_logs_in_and_sends(
 async def test_the_smtp_sender_refuses_to_send_without_configuration() -> None:
     with pytest.raises(RuntimeError):
         await SmtpMailer(make_settings()).send("sara@example.com", "s", "b")
+
+
+@pytest.mark.parametrize("field", ["role", "is_admin"])
+async def test_no_registration_field_can_ask_for_a_role(
+    client: AsyncClient, enabled: object, mailer: RecordingMailer, db: AsyncSession, field: str
+) -> None:
+    asked = await client.post(REGISTER, json={**ask(), field: "admin"})
+    assert asked.status_code == 422
+    assert mailer.sent == []
+
+    await client.post(REGISTER, json=ask(email="sara@example.com"))
+    completed = await client.post(
+        COMPLETE, json={"token": mailer.link_token(), "password": NEW_PASSWORD, field: "admin"}
+    )
+    assert completed.status_code == 422
+    assert await employee_count(db) == 0

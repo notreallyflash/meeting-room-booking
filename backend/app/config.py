@@ -4,6 +4,7 @@ Booking rules marked optional are simply not enforced while unset. No company
 policy is hardcoded here: values come from configuration only.
 """
 
+import os
 import re
 from datetime import time
 from email.utils import parseaddr
@@ -20,6 +21,30 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+
+
+def _is_inside(path: Path, folder: Path) -> bool:
+    """Whether path is in folder, however either is spelled.
+
+    By name, and also by identity: whether a folder on the way up is the same folder
+    on disk. Windows can name one folder many ways (an extended-length prefix, a
+    network share, a short 8.3 name), and resolve() does not rewrite them all.
+    """
+    resolved = path.resolve()
+    if resolved.is_relative_to(folder.resolve()):
+        return True
+    try:
+        target = folder.stat()
+    except OSError:
+        return False
+    for candidate in (resolved, *resolved.parents):
+        try:
+            if os.path.samestat(candidate.stat(), target):
+                return True
+        except OSError:
+            continue
+    return False
+
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MINUTES_PER_DAY = 24 * 60
@@ -236,6 +261,27 @@ class Settings(BaseSettings):
     mail_reply_to: OptionalText = None
     # Brevo transactional email API key (MAIL_PROVIDER=brevo only). A secret.
     brevo_api_key: SecretStr | None = Field(default=None, min_length=1)
+
+    # --- Google Calendar sync (design G1.5; README, "Google Calendar") ----------
+    # All three, or none. Unset (the default): nothing is sent to Google, and booking
+    # responses say calendar_sync "disabled". Set: sync state is stored per booking
+    # and retried by the background worker (app.calendar_sync).
+    # The ID of the dedicated calendar, from its Google Calendar settings.
+    google_calendar_id: OptionalText = None
+    # Google's OAuth client file (type "Desktop app"). Must be outside the repository.
+    google_oauth_client_file: Path | None = None
+    # Written to the local .env by scripts/google_connect.py. A secret.
+    google_oauth_refresh_token: SecretStr | None = Field(default=None, min_length=1)
+    # F3: how long, after a create whose outcome is unknown, a cancelled booking's
+    # deletion is checked again for an event Google committed late. A heuristic (Google
+    # documents no maximum); see README, "Late events".
+    google_calendar_verify_minutes: int = Field(default=15, ge=5, le=1440)
+    # Events deleted by hand (F2). How often each upcoming confirmed booking's event is
+    # checked to still exist (0: never; a re-sync still finds a deletion), and whether a
+    # deleted event is restored under its own id. Restoring is off until it has been
+    # verified against the real Google API (README, "Events deleted by hand").
+    google_calendar_check_minutes: int = Field(default=60, ge=0, le=10080)
+    google_calendar_restore_deleted: bool = False
 
     # --- Hosting --------------------------------------------------------
     # Folder holding the built frontend (frontend/dist). When set, the API also
@@ -584,6 +630,35 @@ class Settings(BaseSettings):
             if not (value / "index.html").is_file():
                 raise ValueError("FRONTEND_DIST_DIR must be a folder containing index.html")
         return value
+
+    @model_validator(mode="after")
+    def _google_calendar_is_complete_and_its_client_file_is_outside(self) -> Self:
+        # The messages name the settings and the rule, never a value.
+        given = (
+            self.google_calendar_id,
+            self.google_oauth_client_file,
+            self.google_oauth_refresh_token,
+        )
+        if any(value is not None for value in given) and None in given:
+            raise ValueError(
+                "GOOGLE_CALENDAR_ID, GOOGLE_OAUTH_CLIENT_FILE and GOOGLE_OAUTH_REFRESH_TOKEN "
+                "must be set together, or not at all"
+            )
+        client_file = self.google_oauth_client_file
+        if client_file is not None and _is_inside(client_file, ROOT_DIR):
+            raise ValueError(
+                "GOOGLE_OAUTH_CLIENT_FILE must be outside the repository, so the OAuth "
+                "client secret can never be committed"
+            )
+        return self
+
+    @property
+    def google_calendar_enabled(self) -> bool:
+        return None not in (
+            self.google_calendar_id,
+            self.google_oauth_client_file,
+            self.google_oauth_refresh_token,
+        )
 
     def missing_registration_settings(self) -> list[str]:
         """Names of settings registration needs that are not set (empty when ready)."""

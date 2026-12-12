@@ -8,6 +8,39 @@ const PATHS = {
   plus: <path d="M12 5v14M5 12h14" />,
   'chevron-left': <path d="m15 18-6-6 6-6" />,
   'chevron-right': <path d="m9 18 6-6-6-6" />,
+  'chevron-down': <path d="m6 9 6 6 6-6" />,
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5M12 8h.01" />
+    </>
+  ),
+  // Room amenities (Atrium design, iteration 3).
+  'amenity-display': (
+    <>
+      <rect x="3" y="4" width="18" height="12" rx="1.5" />
+      <path d="M12 16v4M8 20h8" />
+    </>
+  ),
+  'amenity-video': (
+    <>
+      <rect x="2.5" y="6.5" width="13" height="11" rx="2" />
+      <path d="m15.5 10.5 6-3.5v10l-6-3.5" />
+    </>
+  ),
+  'amenity-whiteboard': (
+    <>
+      <rect x="3" y="3.5" width="18" height="12" rx="1" />
+      <path d="M7 15.5 5.5 21M17 15.5l1.5 5.5M8 8l3 3 5-5" />
+    </>
+  ),
+  'amenity-speaker': <path d="M3.5 9.5h3.5l5-4v13l-5-4H3.5zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" />,
+  'amenity-access': (
+    <>
+      <circle cx="10" cy="4.5" r="1.5" />
+      <path d="M10 8v6h6l2 5M10 11h5M7.5 11.5a5 5 0 1 0 6.9 6.4" />
+    </>
+  ),
   close: <path d="M18 6 6 18M6 6l12 12" />,
   check: <path d="M20 6 9 17l-5-5" />,
   calendar: (

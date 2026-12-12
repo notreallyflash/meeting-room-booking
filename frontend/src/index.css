@@ -1,80 +1,111 @@
 @import 'tailwindcss';
 
 /*
- * Design tokens ("calm operations tool"). Components only use the semantic
- * names below (bg-canvas, text-ink, border-line, bg-accent ...), never raw
- * colours, so a dark theme can be added later by overriding these variables in
- * one place, e.g.
+ * Atrium · Clay & Linen. DM Sans variable (weight 100–1000, optical size 9–40),
+ * self-hosted: see src/assets/fonts/SOURCE.md. Vite fingerprints the file into
+ * /assets, which the server's Content-Security-Policy allows (font-src 'self').
+ * font-display: swap. Text renders at once in the generic sans-serif while the
+ * font loads, then switches to DM Sans; no other named font is ever used.
+ */
+@font-face {
+  font-family: 'DM Sans';
+  src: url('./assets/fonts/DMSans-opsz-wght.ttf') format('truetype');
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+
+/*
+ * Design tokens. Components only use the semantic names below (bg-canvas,
+ * text-ink, border-line, bg-accent ...), never raw colours.
  *
- *   [data-theme='dark'] { --canvas: #0b0f19; --ink: #f3f4f6; ... }
+ * Other scales use Tailwind's defaults:
+ * - spacing: 4px base;
+ * - radius: rounded-md 6px (controls), rounded-lg 8px, rounded-xl 12px (panels, dialogs);
+ * - type: text-xs 12/16, text-sm 14/20 (body), text-base 16/24, text-xl 20/28 (page title);
+ *   weights 400, 500, 600 and 700.
  *
- * Other scales use Tailwind's defaults, which match the design system:
- * - spacing: 4px base; use 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 (4–64px);
- * - radius: rounded-md 6px (controls), rounded-lg 8px (cards), rounded-xl 12px (dialogs);
- * - type: text-xs 12/16, text-sm 14/20 (body), text-lg 18/28 (section heading),
- *   text-2xl 24/32 (page title); weights 400, 500 and 600 only.
+ * Contrast (WCAG 2.x), checked for the approved design:
+ * - ink on surface 13.6:1, on canvas 12.1:1;
+ * - ink-secondary / muted on surface 6.3:1, on canvas 5.6:1, on clay 4.9:1, on booked 4.9:1;
+ * - white on accent 5.9:1; accent-strong on clay 6.1:1;
+ * - control borders (line-strong) 3.8:1 on surface; focus ring (accent) 5.2:1 on canvas.
  */
 :root {
-  /* Neutrals */
-  --canvas: #f1f4f9; /* page background: a cool grey that lets white surfaces stand out */
+  /* Neutrals: warm linen canvas, white surfaces */
+  --canvas: #f6f1ea; /* page background */
+  --canvas-deep: #efe8df; /* pressed, quiet hover on canvas */
   --surface: #ffffff; /* panels, cards, dialogs, free time */
-  --ink: #0f172a; /* main text */
-  --ink-secondary: #334155; /* secondary text that must stay prominent */
-  --muted: #566479; /* labels, hints, metadata (6.0:1 on white, 5.4:1 on canvas) */
-  --line: #e2e8f0; /* dividers and card borders */
-  --line-strong: #cbd5e1; /* control borders, which need to stand out more */
+  --surface-sunken: #fbf8f4; /* hover on white */
+  --ink: #352c27; /* main text */
+  --ink-secondary: #6b5d56; /* secondary text */
+  --muted: #6b5d56; /* labels, hints, metadata (the same approved secondary colour) */
+  --line: #e6dcd2; /* dividers and panel borders (decorative) */
+  --line-strong: #8f8076; /* control borders, which must stand out (3.8:1) */
+  --rule: #f1ebe4; /* half-hour lines on the calendar */
 
-  /* The one action colour: primary buttons, links, focus, "now", your bookings */
-  --accent: #2563eb;
-  --accent-strong: #1d4ed8; /* hover and pressed */
-  --accent-soft: #eff6ff; /* tints: hover on free time, your bookings */
+  /* Terracotta: primary actions, focus, the current time, your bookings */
+  --accent: #9c4f38;
+  --accent-strong: #7f3e2d; /* hover; text on clay */
+  --accent-pressed: #6a3324;
+  --accent-soft: #faf1ec; /* tint: hover on free time */
   --on-accent: #ffffff;
+  --clay: #f1ded5; /* soft clay: your bookings, selected */
+  --clay-line: #e3c6b8;
 
-  /* Schedule */
-  --booked: #eef2f7; /* fill for booked time */
-  --booked-edge: #94a3b8;
+  /* Calendar states */
+  --booked: #e9e1d8; /* other employees' bookings */
+  --booked-edge: #7e7068; /* 3.7:1 on booked */
+  --booked-hover: #e4dbd1;
+  --own: #f1ded5; /* your bookings */
+  --own-edge: #9c4f38; /* 4.5:1 on own */
+  --own-hover: #efd9cf;
+  --past: #f5f1ec; /* past time and ended bookings: flat, no hatching */
+  --past-hover: #f0eae3;
+  --past-line: #8f8076; /* outline of an ended booking: 3.4:1 on past, 3.8:1 on white */
+  --past-own-edge: #a9705b; /* edge of your ended booking: 3.6:1 on past */
 
-  /* Brand frame: the navigation surface and the sign-in panel (deep navy) */
-  --nav: #0d1b33;
-  --nav-raised: #16264a; /* hover */
-  --nav-active: #1c3157; /* the current page */
-  --nav-line: #22365c;
-  --nav-text: #c8d3e6; /* 11.4:1 on --nav */
-  --nav-muted: #93a4c0; /* 6.8:1 on --nav */
-  --nav-accent: #7cb3ff; /* the active marker, 8.0:1 on --nav */
-
-  /* Semantic */
-  --success: #047857; /* confirmed, available, done */
-  --success-soft: #ecfdf5;
-  --available: var(--success); /* "available" indicator (older name) */
-  --warning: #b45309; /* cannot act: past date, non-working day */
-  --warning-soft: #fffbeb;
-  --danger: #b91c1c; /* errors and destructive actions only */
-  --danger-strong: #991b1b;
-  --danger-soft: #fef2f2;
+  /* Semantic. Green only means available or done; amber never means "booked". */
+  --success: #2e6a4a;
+  --success-soft: #e6f0ea;
+  --available: var(--success);
+  --warning: #8a5300; /* cannot act here: a past date, a closed day */
+  --warning-soft: #fbefd9;
+  --danger: #a12a21; /* errors and destructive actions only */
+  --danger-strong: #82211a;
+  --danger-soft: #fbe8e5;
+  --info: #2e5874;
+  --info-soft: #e7eef3;
 }
 
 @theme inline {
   --color-canvas: var(--canvas);
+  --color-canvas-deep: var(--canvas-deep);
   --color-surface: var(--surface);
+  --color-surface-sunken: var(--surface-sunken);
   --color-ink: var(--ink);
   --color-ink-secondary: var(--ink-secondary);
   --color-muted: var(--muted);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
+  --color-rule: var(--rule);
   --color-accent: var(--accent);
   --color-accent-strong: var(--accent-strong);
+  --color-accent-pressed: var(--accent-pressed);
   --color-accent-soft: var(--accent-soft);
   --color-on-accent: var(--on-accent);
+  --color-clay: var(--clay);
+  --color-clay-line: var(--clay-line);
   --color-booked: var(--booked);
   --color-booked-edge: var(--booked-edge);
-  --color-nav: var(--nav);
-  --color-nav-raised: var(--nav-raised);
-  --color-nav-active: var(--nav-active);
-  --color-nav-line: var(--nav-line);
-  --color-nav-text: var(--nav-text);
-  --color-nav-muted: var(--nav-muted);
-  --color-nav-accent: var(--nav-accent);
+  --color-booked-hover: var(--booked-hover);
+  --color-own: var(--own);
+  --color-own-edge: var(--own-edge);
+  --color-own-hover: var(--own-hover);
+  --color-past: var(--past);
+  --color-past-hover: var(--past-hover);
+  --color-past-line: var(--past-line);
+  --color-past-own-edge: var(--past-own-edge);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
   --color-available: var(--available);
@@ -83,45 +114,49 @@
   --color-danger: var(--danger);
   --color-danger-strong: var(--danger-strong);
   --color-danger-soft: var(--danger-soft);
-  /* The platform's own UI font: nothing to download, and it matches each system. */
-  --font-sans:
-    system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', Arial, sans-serif;
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --font-sans: 'DM Sans', sans-serif;
 }
 
 /*
- * Body text is 14/20. Digits are tabular everywhere: this is a scheduling tool,
- * and times and dates line up in lists and on the timeline.
+ * Body text is 14/20, optical size automatic. DM Sans has proportional digits
+ * and no tabular figures: times are aligned by layout (fixed-width boxes,
+ * right-aligned), never by a second font.
  */
 body {
   @apply bg-canvas font-sans text-sm text-ink antialiased;
-  font-variant-numeric: tabular-nums;
-}
-
-/* One visible focus style everywhere, for keyboard users. */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  font-optical-sizing: auto;
+  font-synthesis: none;
 }
 
 /*
- * On navy, the blue ring is too faint (2.5:1 on the active item); use the light
- * nav accent instead (8.0:1 on --nav, 6.0:1 on --nav-active). Below 1024px the
- * navigation is a white bottom bar, where the standard blue ring applies again.
+ * Keyboard focus never lands under the pinned headers: the room calendar sets
+ * --grid-top to the height of everything pinned above its rows; elsewhere only the
+ * 56px app bar is pinned.
  */
-.on-navy :focus-visible {
-  outline-color: var(--nav-accent);
+html {
+  scroll-padding-top: calc(var(--grid-top, 56px) + 8px);
+  scroll-padding-bottom: 12px;
 }
-@media (width < 64rem) {
-  .on-navy .nav-bar :focus-visible {
-    outline-color: var(--accent);
+
+/*
+ * One visible focus style everywhere, for keyboard users. In the base layer, so a
+ * component can still adjust it with a utility (e.g. an inset ring on a tab or a
+ * calendar slot); unlayered, it would override every focus-visible: utility.
+ */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 }
 
 dialog::backdrop {
-  background: rgb(15 23 42 / 0.4);
+  background: rgb(53 44 39 / 0.38);
 }
 
-/* The only motion is short colour transitions; turn even those off when asked. */
+/* The only motion is short colour transitions and scrolling; turn them off when asked. */
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,

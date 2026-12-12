@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,6 +28,9 @@ class EmployeeOut(BaseModel):
     id: uuid.UUID
     full_name: str
     email: str
+    # "employee" or "admin": what the web app shows. The server checks it on every
+    # admin request regardless (app.auth.dependencies.CurrentAdmin).
+    role: Literal["employee", "admin"]
 
 
 @router.post(

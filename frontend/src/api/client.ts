@@ -34,6 +34,14 @@ function retryAfterFrom(response: Response): number | null {
 
 const NETWORK_MESSAGE = 'Could not reach the server. Check your connection and try again.'
 /**
+ * How long a request may take before it is given up. Well above the server's own
+ * worst case (it waits at most about 10 seconds for Google Calendar before answering).
+ */
+export const REQUEST_TIMEOUT_MS = 30_000
+/** A change may have been saved even though no answer arrived, so the message says so. */
+export const TIMEOUT_MESSAGE =
+  'The server took too long to answer. Your change may still have been saved: check before trying again.'
+/**
  * A gateway answered instead of the API (502-504), or a success came back without
  * the API's JSON. On a host that sleeps when idle this usually means the server is
  * still starting, so the message says so rather than blaming the connection.
@@ -73,7 +81,7 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   body?: unknown
   /** Set for calls where 401 is an expected answer (login, the session check). */
   skipUnauthorizedHandler?: boolean
@@ -92,10 +100,12 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
-  } catch {
-    // No response at all: offline, server down, DNS. Not a reason to log anyone out.
-    throw new ApiError(0, 'network', NETWORK_MESSAGE)
+  } catch (error) {
+    // No response at all: offline, server down, DNS, or too slow. Not a reason to log anyone out.
+    const timedOut = error instanceof DOMException && error.name === 'TimeoutError'
+    throw new ApiError(0, 'network', timedOut ? TIMEOUT_MESSAGE : NETWORK_MESSAGE)
   }
 
   if (response.status === 204) return undefined as T

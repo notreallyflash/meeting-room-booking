@@ -14,10 +14,15 @@ export interface BookingSummary {
   is_mine: boolean
   status?: BookingStatus
   description?: string | null
+  /** The room's id. A schedule lists one room's bookings, so it knows the room. */
+  room_id?: string
+  /** Only the owner sees it (GET /bookings/{id}); null when unknown. */
+  attendee_count?: number | null
 }
 
-export function fromSchedule(booking: ScheduledBooking): BookingSummary {
-  return { ...booking, status: 'confirmed' } // the schedule only lists confirmed bookings
+export function fromSchedule(booking: ScheduledBooking, roomId: string): BookingSummary {
+  // The schedule only lists confirmed bookings.
+  return { ...booking, status: 'confirmed', room_id: roomId }
 }
 
 export function fromOwnBooking(booking: Booking, owner: Employee): BookingSummary {
@@ -30,6 +35,8 @@ export function fromOwnBooking(booking: Booking, owner: Employee): BookingSummar
     is_mine: true,
     status: booking.status,
     description: booking.description,
+    room_id: booking.room_id,
+    attendee_count: booking.attendee_count,
   }
 }
 

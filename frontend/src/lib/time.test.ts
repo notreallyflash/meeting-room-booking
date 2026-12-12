@@ -11,6 +11,9 @@ import {
   formatTimeRange,
   isValidDay,
   officeDay,
+  officeMidnight,
+  OFFICE_UTC_OFFSET,
+  OFFICE_UTC_OFFSET_MS,
   toApiInstant,
   today,
 } from './time'
@@ -67,6 +70,20 @@ describe('office time', () => {
     expect(formatDuration(60)).toBe('1 h')
     expect(formatDuration(90)).toBe('1 h 30 min')
   })
+})
+
+describe('the fixed office offset the calendar grid uses', () => {
+  // Days around the year (and either side of the dates other zones change their clocks):
+  // Intl with OFFICE_TIME_ZONE must put officeMidnight(day) at 00:00 on that same day.
+  test.each(['2026-01-01', '2026-03-29', '2026-06-30', '2026-10-25', '2026-12-31', '2027-03-28', '2027-12-31'])(
+    '%s starts at 00:00 office time',
+    (day) => {
+      expect(OFFICE_UTC_OFFSET).toBe('+03:00')
+      expect(officeDay(officeMidnight(day))).toBe(day)
+      expect(formatTime(officeMidnight(day))).toBe('00:00')
+      expect(officeMidnight(day)).toBe(Date.parse(`${day}T00:00:00Z`) - OFFICE_UTC_OFFSET_MS)
+    },
+  )
 })
 
 describe('bookable time', () => {

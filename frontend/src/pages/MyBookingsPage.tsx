@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router'
 import { useSession } from '../api/auth'
 import { useMyBookings } from '../api/bookings'
 import { errorMessage } from '../api/client'
+import { useRooms } from '../api/rooms'
 import type { Booking, BookingScope } from '../api/types'
 import { BookingDetailsDialog } from '../components/bookings/BookingDetailsDialog'
 import { StatusBadge } from '../components/bookings/StatusBadge'
@@ -11,6 +12,8 @@ import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Icon } from '../components/ui/Icon'
 import { Toast } from '../components/ui/Toast'
+import { withCalendarSyncNote } from '../lib/calendarSync'
+import { peopleLabel, roomNameFor } from '../lib/rooms'
 import {
   addDays,
   describeBooking,
@@ -52,7 +55,18 @@ function relativeDay(day: string): string | null {
 
 const MONTH = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', month: 'short' })
 
-function BookingRow({ booking, now, onOpen }: { booking: Booking; now: number; onOpen: () => void }) {
+function BookingRow({
+  booking,
+  roomName,
+  now,
+  onOpen,
+}: {
+  booking: Booking
+  /** undefined while the room list is loading. */
+  roomName: string | undefined
+  now: number
+  onOpen: () => void
+}) {
   const ended = Date.parse(booking.end_at) <= now
   const cancelled = booking.status === 'cancelled'
   const inProgress = !ended && Date.parse(booking.start_at) <= now
@@ -83,6 +97,37 @@ function BookingRow({ booking, now, onOpen }: { booking: Booking; now: number; o
               <Icon name="clock" size={12} />
               {formatDuration(minutesBetween(booking.start_at, booking.end_at))}
             </span>
+            {roomName && (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Icon name="door" size={12} />
+                {roomName}
+              </span>
+            )}
+            {booking.attendee_count !== null && (
+              <span className="flex items-center gap-1.5">
+                <Icon name="users" size={12} />
+                {peopleLabel(booking.attendee_count)}
+              </span>
+            )}
+            {booking.cancelled_by_office && (
+              <span className="flex items-center gap-1.5 font-medium text-ink-secondary" data-cancelled-by-office>
+                <Icon name="info" size={12} />
+                Cancelled by the office
+              </span>
+            )}
+            {/* Only when Google Calendar has not caught up; nothing while all is well. */}
+            {booking.calendar_sync === 'failed' && (
+              <span className="flex items-center gap-1.5 font-medium text-danger" data-calendar-sync="failed">
+                <Icon name="info" size={12} />
+                Google Calendar not updated
+              </span>
+            )}
+            {booking.calendar_sync === 'pending' && (
+              <span className="flex items-center gap-1.5" data-calendar-sync="pending">
+                <Icon name="clock" size={12} />
+                Google Calendar updating
+              </span>
+            )}
             {/* Phones: the status sits under the title, leaving the title the full width. */}
             <span className="sm:hidden">
               <StatusBadge status={booking.status} ended={ended} inProgress={inProgress} />
@@ -110,7 +155,7 @@ function DayGroup({ day, children }: { day: string; children: ReactNode }) {
           aria-hidden="true"
           className="flex w-10 shrink-0 flex-col overflow-hidden rounded-md border border-line bg-surface text-center"
         >
-          <span className="bg-nav text-[0.625rem] leading-4 font-semibold tracking-wide text-white uppercase">
+          <span className="bg-accent text-[0.625rem] leading-4 font-semibold tracking-wide text-on-accent uppercase">
             {MONTH.format(new Date(`${day}T00:00:00Z`))}
           </span>
           <span className="text-sm leading-6 font-semibold">{Number(dayOfMonth)}</span>
@@ -183,6 +228,7 @@ export function MyBookingsPage() {
   const now = useNow()
   const session = useSession()
   const bookings = useMyBookings(scope)
+  const rooms = useRooms()
   const [open, setOpen] = useState<BookingSummary | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -221,7 +267,7 @@ export function MyBookingsPage() {
               setParams(item.scope === 'upcoming' ? {} : { scope: item.scope })
             }}
             className={`flex h-10 items-center rounded-md px-4 text-sm font-medium ${
-              scope === item.scope ? 'bg-nav text-white' : 'text-muted hover:bg-canvas hover:text-ink'
+              scope === item.scope ? 'bg-ink text-white' : 'text-ink-secondary hover:bg-canvas-deep hover:text-ink'
             }`}
           >
             {item.label}
@@ -258,6 +304,7 @@ export function MyBookingsPage() {
                 <BookingRow
                   key={booking.id}
                   booking={booking}
+                  roomName={roomNameFor(rooms.data, booking.room_id)}
                   now={now}
                   onOpen={() => setOpen(fromOwnBooking(booking, session.data!))}
                 />
@@ -270,9 +317,9 @@ export function MyBookingsPage() {
         <BookingDetailsDialog
           booking={open}
           onClose={() => setOpen(null)}
-          onCancelled={(booking) => {
+          onCancelled={(booking, calendarSync) => {
             setOpen(null)
-            setNotice(describeBooking('Cancelled', booking))
+            setNotice(withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true))
           }}
         />
       )}
