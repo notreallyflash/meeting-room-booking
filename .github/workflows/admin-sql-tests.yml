@@ -39,6 +39,7 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://unused:unused@127.0.0.1:1/unused
       ROOM_NAME: Test Room
       OFFICE_TIMEZONE: Asia/Kuwait
+      SLOT_MINUTES: "30"
       PYTHONDONTWRITEBYTECODE: "1"
 
     defaults:
