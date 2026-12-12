@@ -25,16 +25,24 @@ constraint, the booking exclusion constraint and the trigger; the full backend
 test suite (788 passed), including the 49 overlap and constraint tests; the
 Docker image's sign-in and booking flow; and `ssl=verify-full` connections
 (section 4). That check covered the chain as it then stood (up to 0004), which
-needed no extension. **Migrations 0005 to 0012 have been tested on PostgreSQL 16
-only**: 0005 installs `btree_gist` (a trusted extension, so CREATE on the database
-is enough), and the whole upgrade to 0012 must be rehearsed on 18.7, on a Neon
-branch, before production (section 5). Use client tools (`pg_dump`, `psql`) of at
+needed no extension. **Migrations 0005 to 0012** (0005 installs `btree_gist`, a
+trusted extension) have since been run from 0004 on PostgreSQL 18.7, locally and on the
+Neon branch `rehearsal-0012` (section 5). Use client tools (`pg_dump`, `psql`) of at
 least the server's major version: section 6.
 
-**Status (2026-12-02).** The Render service is deployed at
-**`https://meeting-room-booking-zzjb.onrender.com`**. Render appended `-zzjb` to
-the service name, so wherever this document says `https://<service>.onrender.com`,
-use that exact address. Read-only checks of the public site from outside showed:
+**Status (2026-12-12).** Neon `production` was migrated from 0004 to 0012 on
+2026-12-12 by the owner, with the reviewed helper (section 5), and the helper's `verify`
+passed. Until the new code is deployed (section 9, steps 9 and 10), the Render service
+must stay suspended. Brevo delivery is not yet verified (section 7), so registration
+stays off. Every step marked **VERIFY** must be checked on the real services before the
+supervisor is given the address.
+
+The Render service is at **`https://meeting-room-booking-zzjb.onrender.com`**. Render
+appended `-zzjb` to the service name, so wherever this document says
+`https://<service>.onrender.com`, use that exact address.
+
+**History: checks on 2026-12-02** (before 0012, of the code deployed then). Read-only
+checks of the public site from outside showed:
 * `/api/v1/health/live` answers 200;
 * the security headers (HSTS, CSP) are present, and `/openapi.json` is 404;
 * registration is off;
@@ -46,10 +54,6 @@ use that exact address. Read-only checks of the public site from outside showed:
   and Render logged `connection is insecure (try using 'sslmode=require')`.
   That is the behaviour of a URL whose `ssl=verify-full` does not reach the
   driver (section 4), which the API now also refuses at start-up.
-
-Neon and Brevo have not been tested from this repository. Every step marked
-**VERIFY** must be checked on the real services before the supervisor is given
-the address.
 
 ---
 
@@ -252,10 +256,14 @@ These checks cost 26 failed attempts (37 if step 4's extra check is needed),
 each counted against your own address and against made-up accounts only.
 
 **Rollback.** If any step fails, or the trust assumptions above stop holding:
-remove `CLIENT_IP_HEADER` in Render's Environment and save (Render redeploys).
+remove `CLIENT_IP_HEADER` in Render's Environment and save (Render redeploys). This
+applies only once the new code has been deployed and the site is in use (section 3 is
+done after section 9, step 13). During the suspended migration and deployment window,
+section 9, step 10 applies instead: **Save only**, never a save that deploys.
 The app is back to the shared peer bucket: safe, only coarser. No database change
 is involved; throttle counters expire within 15 minutes. To roll back the code
-itself, redeploy the previous commit by hand in Render (auto-deploy is off).
+itself, redeploy the previous commit by hand in Render (Auto-Deploy must be off:
+section 9, step 7).
 
 Leave `CLIENT_IP_HEADER` out of `render.yaml` until the checks have passed; a
 test allows it there only with the value `cf-connecting-ip`.
@@ -327,15 +335,14 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
     backend's virtual environment (`certifi` is pinned in
     `backend/constraints.txt`):
     `C:\Users\HP\meeting-room-booking\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
-    Section 5 sets it for you. Without it the error names
+    The production migration helper (section 5) does not need it. Without it the error names
     `C:\Users\<you>\.postgresql\root.crt`.
 
   Both were checked locally against PostgreSQL 18.7 with TLS required: the
   connection succeeds through a bundle containing the server's CA, and is refused
   for a certificate from an unknown CA and for a host name not in the certificate.
   That Neon's certificate chains to a root in these bundles is confirmed by the
-  first real connection (`/api/v1/health` reporting `database: ok`, or
-  `alembic current` in section 5).
+  first real connection (`/api/v1/health` reporting `database: ok`).
 * The Neon project uses **PostgreSQL 18.7** (local development uses 16; both are
   supported, see the versions note at the top).
 * **The `btree_gist` extension is needed from migration 0005 on.** The original
@@ -363,6 +370,10 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
 
 ## 5. Migrating the schema on Neon to 0012 (do this only after approval)
 
+**Done on 2026-12-12:** `production` is at 0012 and the helper's `verify` passed. This
+section stays as the record of how it was done, and as the rules for any later Neon
+migration.
+
 The release target is revision **0012** (0009 `calendar_sync`, 0010 room names,
 0011 the sync verification window, 0012 Office Administrator role and audit trail;
 `docs/FULL_PRODUCT_COMPLETION_CYCLE7.md`). Cycles 4 to 6 targeted 0010; that is superseded.
@@ -372,70 +383,111 @@ deploying this code**: it reads `employees.role` on every signed-in request and
 `calendar_sync` for every booking answer, so on an older schema sign-in and bookings
 fail. The code deployed before (written for 0004) is expected to keep working on 0012
 (every addition is a new table, a defaulted column or a nullable column), but that is
-untested, so keep the window between migrating and deploying short.
+untested, so the Render service stays suspended from before the migration until the new
+code is deployed.
 
-**1. Read Neon's current state first** (read-only, Neon SQL editor; the queries are
-in `docs/RELEASE_HANDOFF_CYCLE5.md`, section 4). Never assume a revision.
+### The Neon branches
 
-Every `alembic upgrade 0012` below runs all its migrations in **one transaction**
-(`alembic/env.py`): if any step fails, nothing is changed. In every state, **stop** if
+```
+production                    the live database (0012 since 2026-12-12); the only branch Render uses
+└── backup-before-0012        the pre-migration branch, at 0004; never written to
+    └── rehearsal-0012        rehearsed 0004 → 0012; kept
+```
+
+There is no branch called `main`. `rehearsal-0012` is a child of `backup-before-0012`, not
+of `production`.
+
+**`backup-before-0012` is the only pre-migration branch.** It was made from `production`
+before the rehearsal, at revision 0004. On 2026-12-12, after the migration, the owner read it
+in the Neon console: revision `0004`, 6 employees and 4 bookings, the same counts as the
+production preflight. Only those counts were compared, not the rows themselves.
+
+**`backup-at-migration` was not created.** Step 2 of the table below was not carried out
+before the production migration of 2026-12-12, so no branch of that name exists, and no
+record may say that one was made. A branch made from `production` now would hold the
+migrated 0012 schema: it is not a pre-migration backup and must not be described as one.
+
+Leave all of these branches in place: **do not delete, reset or restore any of them** as
+part of this procedure. The helper below refuses every branch but `production`,
+and recognises it by Neon's endpoint, branch and timeline IDs; a reset or restore of
+`production` can change the timeline ID, after which the helper must be reviewed again.
+
+### Starting states
+
+`production` was at `0004` and has been at `0012` since 2026-12-12 (migrated with the
+helper below). The helper migrates from 0004 **only** and stops at anything else; the other
+rows are reference and need a separate decision. Never assume a revision:
+the helper's `status` mode reads it.
+
+The upgrade runs all its migrations in **one transaction** (`alembic/env.py`), so a
+failure normally changes nothing; only `status` can show that it did. In every state, **stop** if
 `server_version` is not 18.x, if `alembic_version` holds more than one row, or if
 `public` has tables that are not Atrium's.
 
-| Starting state (from step 1) | What to do | Stop instead if |
+For `0004`, the helper below makes every check in its row. The other rows are reference
+only: their `alembic` commands describe what a separately reviewed procedure would run, never
+something to type against Neon.
+
+| Starting state (read by `status`) | What to do | Stop instead if |
 |---|---|---|
 | **Empty**: no tables in `public`, no `alembic_version` | `alembic upgrade 0012` creates 0001 to 0012. | `can_create_ext` or `can_create_tables` is false. |
-| **`0004`**, tables exactly `employees`, `auth_sessions`, `bookings`, `login_throttles` (and `alembic_version`) | `alembic upgrade 0012` applies 0005 to 0012. | Any other table exists; `btree_gist` is absent and `can_create_ext` is false; the connecting role does not own `employees` and `bookings` (0007, 0008 and 0012 alter them). |
-| **`0005` to `0008`** | Do not migrate yet. Neon was never meant to stop there; find out how it got there. The path 0008 → 0012 is tested (PostgreSQL 16 only), so after that explanation and the owner's decision, `alembic upgrade 0012` on a rehearsal branch first. | No explanation is found. |
+| **`0004`**, tables exactly `employees`, `auth_sessions`, `bookings`, `login_throttles` (and `alembic_version`) | Migrate with the helper (below): it applies 0005 to 0012. | Any other table exists; `btree_gist` is absent and `can_create_ext` is false; the connecting role does not own `employees` and `bookings` (0007, 0008 and 0012 alter them). |
+| **`0005` to `0008`** | Do not migrate yet. Neon was never meant to stop there; find out how it got there. The path 0008 → 0012 is tested on PostgreSQL 16, and on PostgreSQL 18.7 as part of the 0004 → 0012 rehearsal (2026-12-12), so after that explanation and the owner's decision, `alembic upgrade 0012` on a rehearsal branch first. | No explanation is found. |
 | **`0009`** (has `calendar_sync`) | `alembic upgrade 0012` applies 0010 to 0012: room renames, the verification column, the administrator schema. | `calendar_sync` is missing. |
 | **`0010`** (rooms already renamed) | `alembic upgrade 0012` applies 0011 and 0012. | The HQ room (`00000000-0000-4000-8000-000000000001`) is not named `Classroom`; check `ROOM_NAME` (section 2) first. |
 | **`0011`** (has `calendar_sync.verify_absent_until`) | `alembic upgrade 0012` applies 0012 only. | The column is missing. |
 | **`0012`** | Nothing to migrate; `alembic current` must show `0012 (head)`. | `admin_audit` or `employees.role` is missing. |
 | **Anything else**: another value, tables without `alembic_version`, a revision this repository does not have | **Stop.** Not covered by this procedure. | Always. |
 
-**2. Rehearse on a Neon branch.** Neon console, Branches: create `backup-before-0012`
-from `main` (kept untouched as a restore point) and `rehearsal-0012` from `main`.
-Run step 3 against the rehearsal branch's direct URL, check it, delete the rehearsal
-branch. Only then repeat step 3 on `main`, with the Render service suspended or
-idle, and deploy afterwards.
+### Migrating production
 
-**3. Migrate.** From the laptop, in PowerShell, in `backend/`. The URL is typed at a
-hidden prompt, not saved in a file or in shell history:
+Rehearsed on `rehearsal-0012`. Production is migrated **only** with the reviewed helper, kept
+outside this repository, and by the owner, following its `PRODUCTION.md` exactly:
 
-```powershell
-# Trusted CAs for ?ssl=verify-full (section 4): the certifi bundle of this venv.
-$env:PGSSLROOTCERT = (.venv\Scripts\python -c "import certifi; print(certifi.where())")
-Test-Path $env:PGSSLROOTCERT         # expect: True
-$s = Read-Host "Neon direct URL (postgresql+asyncpg://...?ssl=verify-full)" -AsSecureString
-$env:DATABASE_URL = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
-    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
-.venv\Scripts\alembic current        # first: proves TLS works; must match the state read in step 1
-.venv\Scripts\alembic heads          # expect: 0012 (head)
-.venv\Scripts\alembic upgrade 0012
-.venv\Scripts\alembic current        # expect: 0012 (head)
-Remove-Item Env:DATABASE_URL, Env:PGSSLROOTCERT; Remove-Variable s
-```
+    C:\Users\HP\atrium-neon-preflight\production-0012\
 
-The app's settings still load `backend/.env` for its other required values;
-`DATABASE_URL` from the environment takes precedence over the file. 0012 creates one
-PL/pgSQL trigger function (`admin_audit_append_only`), which needs the CREATE
-privilege on schema `public` (Neon's project owner role has it). 0010 logs one
-line per room (renamed, absent, already named, or left as is).
+**Never run `alembic` by hand against Neon.** It would load `backend/.env`, could reach any
+branch, and proves nothing about the outcome. The helper takes the URL at a hidden prompt,
+never reads `.env`, and is started only by the `Invoke-ProductionMigration` function in
+`PRODUCTION.md`, which checks its SHA-256 on every run.
+
+| Step | Owner's action | Continue only if |
+|---|---|---|
+| A | In advance: `status` and `preflight` (read-only) | The output and the migration are approved |
+| 1 | **Suspend** the Render service; close the Neon SQL Editor | |
+| 2 | Create the Neon branch `backup-at-migration` from `production` | **Not done on 2026-12-12**: the pre-migration branch is `backup-before-0012` (above) |
+| 3 | `preflight` | `PREFLIGHT: PASS`; note the row counts |
+| 4 | `migrate`, typing `MIGRATE production 0004 TO 0012` | `MIGRATION COMMITTED`, exit code 0 |
+| 5 | `verify` | `VERIFICATION: PASS`, with the same row counts |
+| 6 | Merge, resume and deploy (section 9, steps 9 and 10) | |
+
+**If it is interrupted or fails** (exit code 6, a closed window, or no exit code): keep
+Render suspended, and do not retry, repair, stamp, downgrade, restore or run SQL. Wait two
+minutes, then run `status`, which opens a fresh read-only connection:
+
+| `status` says | Meaning |
+|---|---|
+| `NOT COMMITTED` | Still at 0004. Send the output; retry only once that is agreed |
+| `COMMITTED` | At 0012. Run `verify` |
+| `UNDETERMINED` | With activity: wait two minutes and run it again. Otherwise stop |
+| nothing | The check did not complete: nothing is known yet. Try once more, then stop |
+
+0012 creates one PL/pgSQL trigger function (`admin_audit_append_only`), which needs the
+CREATE privilege on schema `public`. 0010 logs one line per room (renamed, absent, already
+named, or left as is).
 
 Do **not** use `scripts/migrate_neon.py` for this: it accepts only an empty database,
 and its reference fingerprint (`migrate_neon_expected.json`) describes the 0004
 schema, so its verification cannot pass at 0012.
 
-The certifi path resolves to
-`C:\Users\HP\meeting-room-booking\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
-If the first `alembic current` fails with `CERTIFICATE_VERIFY_FAILED` or a
-`root.crt` error, stop: do not work around it by changing `ssl=verify-full`.
+If the helper reports `CERTIFICATE_VERIFY_FAILED`, stop: never weaken TLS.
 
 At 0012 the schema has `employees` (every row `role = 'employee'`), `auth_sessions`,
 `bookings` (with the room-scoped exclusion constraint; `cancelled_by` and
 `cancel_reason` empty), `login_throttles`, `rooms` (the HQ room named `Classroom`),
 `calendar_sync`, `admin_audit` (empty, append-only) and `alembic_version`, so the
-migration history is preserved. Read-only check afterwards:
+migration history is preserved. The helper's `verify` mode checks all of this, and must run
+before the new code is deployed. The same by hand, read-only, in the Neon SQL editor:
 
 ```sql
 SELECT version_num FROM alembic_version;                     -- 0012
@@ -443,17 +495,22 @@ SELECT id, name, capacity FROM rooms ORDER BY id;            -- HQ room named Cl
 SELECT count(*) FROM calendar_sync;                          -- 0 from Empty or 0004; else unchanged
 SELECT role, count(*) FROM employees GROUP BY role;          -- employee only (before section 12)
 SELECT count(*) FROM admin_audit;                            -- 0
-SELECT count(*) FROM bookings;                               -- the count read in step 1
+SELECT count(*) FROM bookings;                               -- the count in the preflight
 ```
 
-**Rollback.** Alembic runs the upgrade in one transaction, so a failure leaves the
-schema as it was. `alembic downgrade 0011` undoes 0012 only while there is no
-administrator, no administrator cancellation and no audit row (it refuses
-otherwise, naming the counts). Further down, the downgrade guards refuse once
-verification windows are open (0011) or multi-room data exists: restore `main`
-from `backup-before-0012` instead.
+**Going back.** The upgrade is one transaction, so a failure normally leaves the schema as
+it was; only `status` shows whether it did. After a commit there is no automatic way back,
+and none should be tried without a decision: the only pre-migration branch is
+`backup-before-0012` (at 0004), and restoring `production` from it would lose everything
+written to `production` after that branch was made; the downgrades refuse once there
+is an administrator, an administrator's cancellation or an audit row (0012), an open
+verification window (0011) or multi-room data.
 
 ## 6. Copying existing demo data (optional; only after approval)
+
+> **Do not use this section before or during the production migration, or on a database that
+> already holds real bookings.** It writes to Neon. It is not a backup procedure; the
+> pre-migration branch is `backup-before-0012` (section 5, "The Neon branches").
 
 **Since 0007, bookings also reference rooms.** The local database is at 0008 and
 Neon will be at 0012: Neon has only the HQ room (named `Classroom`), so a booking in
@@ -614,8 +671,9 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 `REGISTRATION_ENABLED=false`. The $0 alternatives (none chosen automatically):
 
 * Create the demo accounts with the existing seed script (`python -m app.seed`,
-  run from the laptop against Neon). Set `PGSSLROOTCERT` and `DATABASE_URL`
-  exactly as in section 5 first. It needs no email and adds no backdoor.
+  run from the laptop against Neon). It needs `DATABASE_URL` and `PGSSLROOTCERT`
+  (section 4) and writes to production, so it needs its own reviewed procedure and
+  approval first. It needs no email and adds no backdoor.
 * Another HTTPS email API with a free tier, checked for the same sender and
   link-tracking behaviour.
 * A free subdomain whose DNS you control, authenticated in Brevo. This improves
@@ -649,37 +707,44 @@ The infrastructure already exists:
   service or apply the Blueprint again.** A second free service would also share
   the workspace's free hours (section 1).
 
-Steps 1 and 2 are done. Nothing from step 3 on has been done: each is run by the
-owner, in this order, and none may be skipped.
+Steps 1 to 6 and 8 are done. Step 7 is checked again just before step 9. From step 9
+on, each is run by the owner, in this order, and none may be skipped.
 
 1. **Done: release commit.** The release is on `feat/g15-calendar-sync` and pushed
    (the release commit `b04715d` and documentation commits after it).
 2. **Done: pull request.** PR #1, `feat/g15-calendar-sync` into
    `deploy/render-neon-brevo`, is open and **not merged**.
-3. **Neon backup and rehearsal branches.** In the Neon console, check that
-   `backup-before-0012` and `rehearsal-0012` both exist and were both created from
-   production `main`. If not, create them (section 5, step 2). The backup branch is
-   never touched.
-4. **Owner-run read-only preflight of production `main`.** It runs from the
-   owner's laptop and is kept outside this repository. It reads catalog metadata
-   and yes/no data checks in a read-only transaction that is always rolled back, and
-   changes nothing. Its best result is *eligible for rehearsal*. A STOP ends the
-   procedure until it is explained.
-5. **Rehearse 0012 on `rehearsal-0012`.** Run `alembic upgrade 0012` against the
-   rehearsal branch's direct URL (section 5, step 3), then the read-only checks
-   under it.
-6. **Explicit approval** for the production migration, after review of the
-   preflight and rehearsal results.
-7. **Migrate production `main` to 0012** (section 5, step 3), with the Render
-   service suspended or idle. Then `alembic current` must show `0012 (head)`; run
-   the read-only checks under section 5, step 3.
-8. **Confirm that the live Render service has Auto-Deploy off** (service
+3. **Done: Neon branches** `backup-before-0012` and `rehearsal-0012` (section 5). Neither is
+   deleted.
+4. **Done: read-only preflight of `production`** (at 0004).
+5. **Done: rehearsal of 0012 on `rehearsal-0012`** (2026-12-12: eight migrations
+   committed in one transaction, `VERIFICATION: PASS`).
+6. **Done: explicit approval** for the production migration, after review of the
+   production helper's own read-only `status` and `preflight` output (section 5, step A).
+7. **Confirm that the live Render service has Auto-Deploy off** (service
    Settings). `render.yaml` says `autoDeployTrigger: "off"`, but the live service's
    own setting is what counts, and the repository cannot show it. If auto-deploy is
-   on, merging in step 9 would deploy the new code at once.
-9. **Merge PR #1** into `deploy/render-neon-brevo`, only after step 7: this code
-   fails on an older schema (section 5).
-10. **Deploy by hand to the existing service** (Manual Deploy, latest commit).
+   on, merging in step 9 would deploy the new code at once. Check it again immediately
+   before step 9, whatever was seen before the migration.
+8. **Done: `production` migrated to 0012** (2026-12-12) with the reviewed helper
+   (section 5, steps 1 to 5); `verify` passed. The Render service stays suspended until
+   step 10.
+9. **Merge PR #1** into `deploy/render-neon-brevo`, only after step 8, with the service still
+   suspended: this code fails on an older schema (section 5). Before merging, check that
+   the PR's head commit contains this reviewed `DEPLOYMENT.md` (with section 12's
+   first-administrator procedure); if it does not, push it first. Then re-check step 7.
+10. **Set the environment with *Save only*, then resume and deploy by hand to the existing
+    service.** In Render → Environment, change variables with **Save only**, never *Save and
+    deploy* or *Save, rebuild and deploy*: a save that deploys could start a build before the
+    merge has been checked. Then Resume, then at once Manual Deploy, latest commit. Resuming
+    may first start the old code on the new schema, which is untested (**VERIFY**): let
+    nobody use the site until the new deploy is live. If the deploy or step 11 fails,
+    suspend the service again and stop.
+
+    Compared with the previously deployed commit `2e2b867`, this release adds **no required
+    variable**; `render.yaml` adds only the optional `GOOGLE_*` keys, which stay unset. Read
+    every value first, and change only what the list below shows is wrong (usually only
+    `ROOM_NAME`).
     * `CORS_ORIGINS` and `APP_BASE_URL` must equal the `-zzjb` origin exactly
       (section 2).
     * `ROOM_NAME` must be `Classroom`.
@@ -692,7 +757,8 @@ owner, in this order, and none may be skipped.
     * `/api/v1/health/live` answers 200.
     * `/api/v1/health` reports `database: ok`. The first call after Neon has been
       idle can report `unavailable` while Neon resumes: repeat it once.
-    * Sign in as an employee.
+    * Sign in as an employee. If the person who will be the first Office Administrator
+      signs in here, this also proves their password before step 12.
     * Open the schedule, book a free test slot, then cancel the booking.
     * Check that `/admin` shows the employee a notice and that the Admin API
       answers 403.
@@ -709,8 +775,13 @@ owner, in this order, and none may be skipped.
     | `connection is insecure (try using 'sslmode=require')` | `ssl=verify-full` did not reach the driver (section 4). The start-up `Database TLS:` line shows what it received. |
 
     Fix the setting; never weaken `ssl=verify-full`.
-12. **Provision the first Office Administrator** (section 12). Then sign in as
-    them, open Admin, and check that the rooms, bookings and audit views load.
+12. **Provision the first Office Administrator** (section 12, P0 to P5): an existing
+    employee, chosen by the owner, promoted with the audited SQL. Then sign in as them,
+    open Admin, and check that the rooms, bookings, utilisation, policies and audit views
+    load, and that the audit view shows exactly one entry: "Owner (operator tool)", role
+    granted. Do not create or edit anything just to test it: every admin action is audited
+    permanently. If no account is suitable, stop (section 12): the site works without an
+    administrator.
 13. **Verify Brevo delivery** (section 7). Only then, with approval, set
     `REGISTRATION_ENABLED=true` and test a registration end to end.
 
@@ -849,8 +920,10 @@ shows them read-only (`GET /api/v1/admin/policies`).
   transaction as the change. The table is append-only: a trigger refuses UPDATE and
   DELETE.
 
-**Making someone an administrator.** They first register (or already have an
-account) and sign in once as an ordinary employee, with their own password.
+**Making someone an administrator.** There is no bootstrap account, so the first
+administrator, like every later one, is an existing employee whom the owner promotes. That
+person already has an account, knows its password (there is no password reset), and has
+signed in at least once as an ordinary employee.
 
 * *Local or disposable databases:* `scripts/admin_role.py` (dry run unless `--apply`;
   refuses anything but a database on this machine, and port 5432):
@@ -862,46 +935,128 @@ account) and sign in once as an ordinary employee, with their own password.
   .venv\Scripts\python scripts\admin_role.py revoke --email person@example.com --reason "Left the role" --apply
   ```
 
-* *Neon (production): the owner runs this, after approval, in the Neon SQL editor.*
-  It is one statement, so the role change and its audit row are written together
-  or not at all. Replace the email and the reason (3 to 300 characters) in both
-  places; nothing else.
+* *Neon (production): the owner runs P0 to P5, after approval, at section 9, step 12.*
 
-  ```sql
-  -- 1. Read first: exactly one row, is_active = true, role = 'employee'. Otherwise stop.
-  SELECT id, full_name, role, is_active FROM employees
-  WHERE email = lower('person@example.com');
+**P0. Choose the account (no SQL).** One named, real person who will act as Office
+Administrator, with an active account and a password that only they know. Never a demo,
+test or shared account, nor one nobody signs in to. Ask them to sign in to the live site
+once as an ordinary employee first (section 9, step 11's sign-in can be theirs): that proves
+the password before the role is granted.
 
-  -- 2. Grant. Expect "INSERT 0 1". "INSERT 0 0" means nothing matched and nothing changed.
-  WITH changed AS (
-    UPDATE employees SET role = 'admin', updated_at = now()
-    WHERE email = lower('person@example.com') AND role = 'employee' AND is_active
-    RETURNING id
-  )
-  INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, detail)
-  SELECT NULL, 'role.grant', 'employee', id, 'Office manager for the pilot',
-         jsonb_build_object('role', jsonb_build_object('from', 'employee', 'to', 'admin'),
-                            'by', 'Neon SQL editor')
-  FROM changed;
-  ```
+Rules for P1 to P4:
 
-  To revoke (expect "INSERT 0 1" again; it also works for a deactivated account):
+* In the Neon SQL editor, check before every block that the branch is **`production`** and
+  the database `neondb`: the same SQL would also run on the backup and rehearsal branches.
+* Replace `person@example.com` (in P2, P3, P4 and the revoke) and the reason (in P3 and
+  the revoke, 3 to 300 characters); change nothing else. Run each statement whole, never a
+  highlighted part of it.
+* P1 and P4 each hold more than one `SELECT`. If the editor does not show a result for
+  every statement, run and check them one at a time.
+* Whether the grant worked is decided by P4's results, not by the editor's message after
+  P3: the editor may word or show that message differently from the `INSERT 0 1` written
+  here.
+* Never use `SELECT *`, never select `password_hash`, and take no screenshots or exports.
+  Do not paste results anywhere; report only whether each check matched.
+* The reason is kept permanently, in an append-only table: describe the role, never the
+  person. Neon's query history keeps the email and the reason; do not run these queries
+  through Neon's AI assistant.
 
-  ```sql
-  WITH changed AS (
-    UPDATE employees SET role = 'employee', updated_at = now()
-    WHERE email = lower('person@example.com') AND role = 'admin'
-    RETURNING id
-  )
-  INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, detail)
-  SELECT NULL, 'role.revoke', 'employee', id, 'No longer the office manager',
-         jsonb_build_object('role', jsonb_build_object('from', 'admin', 'to', 'employee'),
-                            'by', 'Neon SQL editor')
-  FROM changed;
-  ```
+```sql
+-- P1. Read-only context. Run and check each SELECT. For the FIRST administrator expect:
+-- 0012; exactly one role row, employee | 6, and no admin row; audit_rows = 0.
+-- (For a later administrator: 0012 and the current counts.) Otherwise stop.
+SELECT version_num FROM alembic_version;
+SELECT role, count(*) FROM employees GROUP BY role;
+SELECT count(*) AS audit_rows FROM admin_audit;
+```
 
-  These exact blocks are run, verbatim, by `backend/tests/test_admin_provisioning_sql.py`
-  against the disposable test database (never against Neon).
+```sql
+-- P2. Identify the account (read-only). Expect exactly one row: the expected name,
+-- role = employee, is_active = true, has_password = true. Otherwise stop (see below).
+-- has_password only tells whether a password is set: the hash itself is never selected.
+SELECT id, full_name, role, is_active, password_hash IS NOT NULL AS has_password
+FROM employees
+WHERE email = lower('person@example.com');
+```
+
+**P3. Grant.** One statement, so the role change and its audit row are written together or
+not at all. The append-only trigger on `admin_audit` writes nothing itself: the audit row is
+the `INSERT` in this statement, with no actor (`actor_id` NULL, which the table allows only
+for a role change with a reason), shown in Admin as "Owner (operator tool)".
+
+```sql
+-- P3. Grant. Expect "INSERT 0 1"; "INSERT 0 0" means nothing matched and nothing changed.
+-- Whatever the editor shows, P4 decides the outcome.
+WITH changed AS (
+  UPDATE employees SET role = 'admin', updated_at = now()
+  WHERE email = lower('person@example.com') AND role = 'employee' AND is_active
+  RETURNING id
+)
+INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, detail)
+SELECT NULL, 'role.grant', 'employee', id, 'First Office Administrator for the pilot',
+       jsonb_build_object('role', jsonb_build_object('from', 'employee', 'to', 'admin'),
+                          'by', 'Neon SQL editor')
+FROM changed;
+```
+
+```sql
+-- P4. Verify (read-only); these results decide whether the grant succeeded. Run and
+-- check each SELECT. Expect "admin" one more and "employee" one fewer than in P1 (for the
+-- first administrator: admin | 1 and employee | 5), and one new audit row: role.grant,
+-- by_operator = true, your reason,
+-- detail {"by": "Neon SQL editor", "role": {"to": "admin", "from": "employee"}},
+-- right_account = true. For the first administrator it is the only audit row.
+SELECT role, count(*) FROM employees GROUP BY role;
+SELECT action, actor_id IS NULL AS by_operator, reason, detail, created_at,
+       target_id = (SELECT id FROM employees WHERE email = lower('person@example.com'))
+         AS right_account
+FROM admin_audit
+ORDER BY created_at;
+```
+
+**P5. Verify in the application.** The role is read on every request, so the person only
+reloads the page; no new sign-in is needed. The **Admin** tab appears and
+`GET /api/v1/me` returns `"role": "admin"`. Rooms, Bookings, Utilisation, Policies and
+Audit load; Audit shows the grant from P3. Do not create or edit anything just to test it.
+Another employee still sees the notice on `/admin`, and the Admin API answers 403.
+
+**If P3 is interrupted or fails:**
+
+| What you see | Meaning | Action |
+|---|---|---|
+| `INSERT 0 1` | Probably done: the role and its audit row | P4 (which decides), then P5 |
+| `INSERT 0 0` | Nothing matched (wrong email, already an admin, or deactivated); nothing changed | Run P2 again and find out why. Never loosen the `WHERE` |
+| An error (for example, a reason that is too short or too long) | Rolled back; nothing changed | Correct the email or the reason, then run P3 again |
+| Connection lost, tab closed, no result shown, or an unclear message | Unknown | Do not guess: run P4. One more admin and the grant row: done. Otherwise nothing changed: run P3 again. Never only one of the two, because it is one statement. A repeated P3 is safe: on an account that is already an admin it gives `INSERT 0 0` |
+| The wrong person was promoted | | Revoke them (below, with the reason "Granted in error"), then grant the right account. Never delete or edit audit rows: the trigger refuses, and the record of the mistake is wanted |
+| It was run on the wrong branch | `production` is unchanged | Run P1 to P4 on `production`. On the other branch, run the revoke there: the backup branch `backup-before-0012` must not keep the change; on `rehearsal-0012` it may stay |
+
+**If no account is suitable**, stop. Never insert an employee or a password hash by hand,
+promote a demo or shared account, enable registration before Brevo is verified (section
+7), or reset a password with an unreviewed script. The site works without an
+administrator; only the Admin tab goes unused. Either wait for section 9, step 13: the
+person registers through the app as an ordinary employee with their own password, and then
+P0 to P5 follow. Or have a separate owner-run procedure for creating an account or resetting
+a password written and reviewed first, like the migration helper.
+
+To revoke (expect "INSERT 0 1" again; it also works for a deactivated account):
+
+```sql
+WITH changed AS (
+  UPDATE employees SET role = 'employee', updated_at = now()
+  WHERE email = lower('person@example.com') AND role = 'admin'
+  RETURNING id
+)
+INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, detail)
+SELECT NULL, 'role.revoke', 'employee', id, 'No longer the office manager',
+       jsonb_build_object('role', jsonb_build_object('from', 'admin', 'to', 'employee'),
+                          'by', 'Neon SQL editor')
+FROM changed;
+```
+
+These five SQL blocks (P1, P2, P3, P4 and the revoke) are run, verbatim, by
+`backend/tests/test_admin_provisioning_sql.py` against the disposable test database (never
+against Neon).
 
 **Deactivating an administrator's account** (`is_active = false`, the existing
 procedure) also ends their admin access at once: inactive accounts are signed out.
