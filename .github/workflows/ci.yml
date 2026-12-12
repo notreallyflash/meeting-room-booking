@@ -1,0 +1,221 @@
+name: CI
+
+# The whole backend suite on PostgreSQL 16 and 18.7 (production is 18.7), and the whole
+# frontend suite, type check, lint and production build. Everything runs on the runner:
+# a throwaway PostgreSQL service container, no secrets, no deployment, no access to Neon
+# or Render.
+on:
+  pull_request:
+    branches: [deploy/render-neon-brevo]
+  push:
+    branches: [deploy/render-neon-brevo]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false # report every version, even when one fails
+      matrix:
+        postgres: ["16", "18.7"]
+
+    services:
+      # One container per matrix job: each version gets its own empty database.
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_USER: atrium_ci # throwaway, exists only inside this job
+          POSTGRES_PASSWORD: atrium_ci
+          POSTGRES_DB: booking_test
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U atrium_ci -d booking_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+
+    env:
+      # Fixed here, never from secrets: the only database these tests can reach is the
+      # runner's own throwaway booking_test. DATABASE_URL is a placeholder the app needs
+      # at import; nothing listens on port 1.
+      TEST_DATABASE_URL: postgresql+asyncpg://atrium_ci:atrium_ci@127.0.0.1:5432/booking_test
+      DATABASE_URL: postgresql+asyncpg://unused:unused@127.0.0.1:1/unused
+      ROOM_NAME: Test Room
+      OFFICE_TIMEZONE: Asia/Kuwait
+      SLOT_MINUTES: "30"
+      PYTHONDONTWRITEBYTECODE: "1"
+      EXPECTED_POSTGRES: ${{ matrix.postgres }}
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13" # as the Dockerfile
+
+      - name: Install backend and test dependencies (pinned)
+        run: python -m pip install -c constraints.txt ".[dev]"
+
+      - name: Refuse anything but the runner's local booking_test
+        run: |
+          python - <<'PY'
+          import os
+          from sqlalchemy.engine import make_url
+          from tests.db_safety import check_test_database_url
+          test = make_url(os.environ["TEST_DATABASE_URL"])
+          assert test.host == "127.0.0.1" and test.port == 5432, "test database must be on this runner"
+          assert test.database == "booking_test", "test database must be booking_test"
+          assert "host" not in test.query, "no host override in the query"
+          for name in ("TEST_DATABASE_URL", "DATABASE_URL"):
+              assert "neon.tech" not in os.environ[name].lower(), f"{name} must not name Neon"
+          check_test_database_url(os.environ["TEST_DATABASE_URL"], os.environ["DATABASE_URL"])
+          print("test database: 127.0.0.1:5432/booking_test (runner-local)")
+          PY
+
+      - name: Confirm the PostgreSQL server version
+        run: |
+          python - <<'PY'
+          import asyncio, os
+          import asyncpg
+          async def main():
+              conn = await asyncpg.connect(
+                  host="127.0.0.1", port=5432, user="atrium_ci", password="atrium_ci",
+                  database="booking_test", timeout=30,
+              )
+              try:
+                  version = await conn.fetchval("SHOW server_version")
+              finally:
+                  await conn.close()
+              version = version.split()[0]  # Debian builds append " (Debian ...)"
+              expected = os.environ["EXPECTED_POSTGRES"]
+              print(f"PostgreSQL server_version: {version} (expected {expected})")
+              assert version == expected or version.startswith(expected + "."), (
+                  f"server is {version}, expected {expected}"
+              )
+          asyncio.run(main())
+          PY
+
+      - name: Run the whole backend test suite
+        run: >-
+          python -m pytest -rfEs -p no:cacheprovider --junitxml=backend-results.xml
+
+      - name: Require every test module to have run, and nothing failed or skipped
+        if: always()
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+
+          # Every test module in tests/ must report at least one test: a module that is not
+          # collected (an import error, a bad rename) must not pass silently.
+          MODULES = {f"tests.{p.stem}" for p in Path("tests").glob("test_*.py")}
+          # The documented owner procedure (DEPLOYMENT.md section 12) must always be run.
+          PROVISIONING = "tests.test_admin_provisioning_sql"
+          EXPECTED = {
+              "test_section_12_documents_the_read_only_checks_one_grant_and_one_revoke",
+              "test_no_documented_sql_selects_a_password_hash",
+              "test_the_documented_procedure_works_exactly_as_written",
+              "test_the_documented_identification_reports_an_account_without_a_password",
+              "test_the_documented_grant_changes_nothing_for_a_deactivated_account",
+              "test_the_documented_grant_changes_nothing_when_no_account_matches",
+          }
+
+          report = Path("backend-results.xml")
+          if not report.exists():
+              sys.exit("FAIL: no test report: pytest did not run (see the previous step)")
+          root = ET.parse(report).getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+
+          per_module: dict[str, Counter] = {}
+          outcome: dict[str, str] = {}
+          for case in (c for s in suites for c in s.iter("testcase")):
+              module = case.get("classname", "").split("::")[0]
+              # A test method in a class reports "tests.test_x.TestClass": keep the module.
+              while module and module not in MODULES and "." in module.removeprefix("tests."):
+                  module = module.rsplit(".", 1)[0]
+              if case.find("failure") is not None:
+                  state = "failed"
+              elif case.find("error") is not None:
+                  state = "errored"
+              elif case.find("skipped") is not None:
+                  state = "skipped"
+              else:
+                  state = "passed"
+              per_module.setdefault(module, Counter())[state] += 1
+              if module == PROVISIONING:
+                  name = case.get("name", "")
+                  if outcome.get(name, "passed") == "passed":
+                      outcome[name] = state
+
+          totals = {k: sum(int(s.get(k, 0)) for s in suites)
+                    for k in ("tests", "failures", "errors", "skipped")}
+          print(f"totals: {totals}")
+          for module in sorted(per_module):
+              counts = ", ".join(f"{n} {k}" for k, n in sorted(per_module[module].items()))
+              print(f"  {module}: {counts}")
+
+          problems = [f"module not run: {m}" for m in sorted(MODULES - per_module.keys())]
+          problems += [f"missing: {PROVISIONING}::{n}" for n in sorted(EXPECTED - outcome.keys())]
+          problems += [f"{outcome[n]}: {PROVISIONING}::{n}" for n in sorted(EXPECTED & outcome.keys())
+                       if outcome[n] != "passed"]
+          if totals["failures"] or totals["errors"]:
+              problems.append(f"{totals['failures']} failure(s) and {totals['errors']} error(s)")
+          # Every test can run here; a skip means something is missing on the runner.
+          if totals["skipped"]:
+              problems.append(f"{totals['skipped']} test(s) skipped (see the -rs summary above)")
+          if totals["tests"] == 0:
+              problems.append("no tests ran")
+          if problems:
+              sys.exit("FAIL:\n  " + "\n  ".join(problems))
+          print(f"OK: {totals['tests']} tests in {len(MODULES)} modules passed, none skipped")
+          PY
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22" # as the Dockerfile's node:22 build stage
+
+      - name: Install dependencies (lockfile only)
+        run: npm ci --no-audit --no-fund
+
+      - name: Type check
+        run: npx tsc -b --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run the whole frontend test suite
+        run: npm test
+
+      - name: Production build
+        run: npm run build
