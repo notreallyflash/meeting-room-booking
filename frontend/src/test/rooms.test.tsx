@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import { at, MEETING_ROOM, createFakeApi, HQ_ROOM, HUDDLE_ROOM, TODAY, type FakeApi } from './fakeApi'
@@ -413,6 +413,74 @@ test('a conflict names the room, and the same time in another room can still be 
   ])
 })
 
+test('a time chosen in one room is never swapped for another when the room is changed', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  api.addBooking({ title: 'Client call', start_at: at(TODAY, '11:00'), end_at: at(TODAY, '12:00'), room_id: MEETING_ROOM.id, mine: false })
+  const { user } = renderApp('/')
+  const dialog = await openNewBooking(user, 'Classroom')
+  await user.type(dialog.getByLabelText('Title'), 'Design review')
+  await user.selectOptions(dialog.getByLabelText('Start'), '11:00')
+
+  await user.selectOptions(dialog.getByLabelText('Room'), 'Meeting Room (up to 10 people)')
+
+  // Once Meeting Room's times have loaded: 11:00 is taken there, and nothing replaces it.
+  expect(await dialog.findByText('The time you chose is not available. Choose another time.')).toBeInTheDocument()
+  expect(optionTexts(dialog.getByLabelText('Start'))).not.toContain('11:00')
+  expect(dialog.getByLabelText('Start')).toHaveValue('')
+  expect(dialog.getByRole('button', { name: 'Book room' })).toBeDisabled()
+
+  await user.selectOptions(dialog.getByLabelText('Room'), 'Huddle Room (up to 4 people)')
+  await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('11:00')) // free there: kept
+  expect(dialog.getByRole('button', { name: 'Book room' })).toBeEnabled()
+})
+
+// --- One booking per dialog: nothing changes while a booking is being saved ---------------
+
+/** Meeting Room's dialog, titled, on 11:00, with Book pressed and the request held. */
+async function savingInMeetingRoom(api: FakeApi, user: UserEvent) {
+  const dialog = await openNewBooking(user, 'Meeting Room')
+  await user.type(dialog.getByLabelText('Title'), 'Design review')
+  await user.selectOptions(dialog.getByLabelText('Start'), '11:00')
+  const release = api.hold('POST', '/bookings')
+  await user.click(dialog.getByRole('button', { name: 'Book room' }))
+  expect(await dialog.findByRole('button', { name: 'Booking…' })).toBeDisabled()
+  return { dialog, release }
+}
+
+test('while a booking is being saved the room cannot be changed, and one booking is made', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp(`/?room=${MEETING_ROOM.id}`)
+  const { dialog, release } = await savingInMeetingRoom(api, user)
+
+  expect(dialog.getByLabelText('Room')).toBeDisabled()
+
+  release()
+  expect(await screen.findByRole('status')).toHaveTextContent('Booked in Meeting Room: Design review, Sun 6 Dec 2026, 11:00 – 12:00.')
+  expect(api.callsTo('POST', '/bookings')).toHaveLength(1)
+  expect(api.state.bookings.map((booking) => booking.room_id)).toEqual([MEETING_ROOM.id])
+})
+
+test('a room change that reaches the form while saving is ignored: the request keeps its result, and no second booking can start', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp(`/?room=${MEETING_ROOM.id}`)
+  const { dialog, release } = await savingInMeetingRoom(api, user)
+
+  // As if the change got through anyway (the select is disabled for a person).
+  fireEvent.change(dialog.getByLabelText('Room'), { target: { value: HUDDLE_ROOM.id } })
+  expect(dialog.getByRole('button', { name: 'Booking…' })).toBeDisabled() // still this request
+  expect(screen.getByRole('dialog', { name: 'Book Meeting Room' })).toBeInTheDocument()
+
+  release()
+  // The request's own success handling still runs: confirmation, dialog closed.
+  expect(await screen.findByRole('status')).toHaveTextContent('Booked in Meeting Room: Design review')
+  expect(screen.queryByRole('dialog', { name: /^Book / })).not.toBeInTheDocument()
+  expect(api.callsTo('POST', '/bookings')).toHaveLength(1)
+  expect(api.state.bookings.map((booking) => booking.room_id)).toEqual([MEETING_ROOM.id])
+})
+
 test('a room deactivated while the dialog is open is explained, and leaves the list', async () => {
   const api = createFakeApi()
   withRooms(api)
@@ -430,6 +498,190 @@ test('a room deactivated while the dialog is open is explained, and leaves the l
   )
   await waitFor(() => expect(optionTexts(dialog.getByLabelText('Room'))).not.toContain('Huddle Room (up to 4 people)'))
   expect(api.state.bookings).toHaveLength(0)
+})
+
+// --- A room deactivated while the schedule is open (audit finding M1) ----------------------
+
+const TOMORROW = '2026-12-07'
+
+/** Availability requests for one room. */
+function requestsFor(api: FakeApi, roomId: string): number {
+  return scheduleRooms(api).filter((id) => id === roomId).length
+}
+
+test('a room deactivated while the Day view is open loses only its own column; the other rooms stay', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  api.addBooking({ title: 'Planning', start_at: at(TOMORROW, '10:00'), end_at: at(TOMORROW, '11:00'), room_id: HQ_ROOM.id, mine: false })
+  api.addBooking({ title: 'Client call', start_at: at(TOMORROW, '13:00'), end_at: at(TOMORROW, '14:00'), room_id: MEETING_ROOM.id, mine: false })
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+  expect(columnNames()).toEqual(['Classroom', 'Huddle Room', 'Meeting Room'])
+
+  // An administrator deactivates Huddle Room; this page still has the old room list.
+  api.state.rooms.find((room) => room.id === HUDDLE_ROOM.id)!.is_active = false
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+
+  await waitFor(() => expect(columnNames()).toEqual(['Classroom', 'Meeting Room']))
+  // Both remaining rooms show their own data for the new day.
+  expect(column('Classroom').getByRole('button', { name: /Planning/ })).toBeInTheDocument()
+  expect(column('Meeting Room').getByRole('button', { name: /Client call/ })).toBeInTheDocument()
+  expect(await screen.findByRole('status')).toHaveTextContent('Huddle Room is no longer available for booking.')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument() // not an error: the page carries on
+  expect(screen.queryByText('Room not found.')).not.toBeInTheDocument()
+})
+
+test('after a 404 the room list is refreshed once and the room leaves it, with no repeated requests', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(1)
+  const huddleBefore = requestsFor(api, HUDDLE_ROOM.id)
+
+  api.state.rooms.find((room) => room.id === HUDDLE_ROOM.id)!.is_active = false
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+  await screen.findByRole('status')
+
+  // One refresh of the room list, which no longer names the room.
+  await waitFor(() => expect(api.callsTo('GET', '/rooms')).toHaveLength(2))
+  // One request for the deactivated room's day (the 404), never retried.
+  expect(requestsFor(api, HUDDLE_ROOM.id)).toBe(huddleBefore + 1)
+
+  // Moving on asks only for the rooms still listed, and the list is not refreshed again.
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+  await waitFor(() => expect(scheduleRequests(api)).toContainEqual([MEETING_ROOM.id, '2026-12-08']))
+  await scheduleLoaded()
+  expect(requestsFor(api, HUDDLE_ROOM.id)).toBe(huddleBefore + 1)
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(2)
+  expect(columnNames()).toEqual(['Classroom', 'Meeting Room'])
+
+  // The booking dialog no longer offers it either.
+  const dialog = await openNewBooking(user, 'Classroom')
+  expect(optionTexts(dialog.getByLabelText('Room'))).toEqual(['Classroom', 'Meeting Room (up to 10 people)'])
+})
+
+test('a server error for one room is shown as an error with Try again, not as a deactivated room', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+
+  api.fail('GET', '/availability', { status: 500 }) // the next schedule request only
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong on the server.')
+  expect(screen.queryByText(/no longer available/)).not.toBeInTheDocument()
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(1) // the room list is not doubted
+
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(columnNames()).toEqual(['Classroom', 'Huddle Room', 'Meeting Room']))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(1)
+})
+
+test('a network failure for one room is not taken for a deactivated room either', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+
+  api.fail('GET', '/availability', 'network')
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server')
+  expect(screen.queryByText(/no longer available/)).not.toBeInTheDocument()
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(1)
+})
+
+test('the Week view of a room deactivated meanwhile moves to a listed room once the list is refreshed', { timeout: SLOW }, async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp(`/?room=${HUDDLE_ROOM.id}&view=week`)
+  await scheduleLoaded()
+  expect(screen.getByRole('button', { name: 'Room: Huddle Room. Change room' })).toBeInTheDocument()
+
+  api.state.rooms.find((room) => room.id === HUDDLE_ROOM.id)!.is_active = false
+  await user.click(screen.getByRole('button', { name: 'Next week' }))
+
+  expect(await screen.findByText('That room is no longer available. Showing Classroom instead.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Room: Classroom. Change room' })).toBeInTheDocument()
+  // The warning above is a status too: the notice is found by its words.
+  expect(await screen.findByText('Huddle Room is no longer available for booking.')).toBeInTheDocument()
+  await scheduleLoaded()
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(2)
+})
+
+test('while the room list is still being refreshed, the other rooms and their bookings stay on screen', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  api.addBooking({ title: 'Planning', start_at: at(TOMORROW, '10:00'), end_at: at(TOMORROW, '11:00'), room_id: HQ_ROOM.id, mine: false })
+  api.addBooking({ title: 'Client call', start_at: at(TOMORROW, '13:00'), end_at: at(TOMORROW, '14:00'), room_id: MEETING_ROOM.id, mine: false })
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+
+  api.state.rooms.find((room) => room.id === HUDDLE_ROOM.id)!.is_active = false
+  const releaseRooms = api.hold('GET', '/rooms') // the refresh the 404 starts is held
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+  await waitFor(() => expect(api.callsTo('GET', '/rooms')).toHaveLength(2)) // refresh asked for, not answered
+
+  // The old list still names Huddle Room: only its column is left out.
+  await waitFor(() => expect(columnNames()).toEqual(['Classroom', 'Meeting Room']))
+  expect(column('Classroom').getByRole('button', { name: /Planning/ })).toBeInTheDocument()
+  expect(column('Meeting Room').getByRole('button', { name: /Client call/ })).toBeInTheDocument()
+  expect(screen.queryByText('Room not found.')).not.toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  releaseRooms()
+  expect(await screen.findByRole('status')).toHaveTextContent('Huddle Room is no longer available for booking.')
+  const dialog = await openNewBooking(user, 'Classroom')
+  expect(optionTexts(dialog.getByLabelText('Room'))).toEqual(['Classroom', 'Meeting Room (up to 10 people)'])
+})
+
+test('two rooms deactivated at once: the remaining room is shown, both are named, and the list is not refreshed in a loop', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  api.addBooking({ title: 'Planning', start_at: at(TOMORROW, '10:00'), end_at: at(TOMORROW, '11:00'), room_id: HQ_ROOM.id, mine: false })
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+
+  for (const id of [HUDDLE_ROOM.id, MEETING_ROOM.id]) api.state.rooms.find((room) => room.id === id)!.is_active = false
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+
+  await waitFor(() =>
+    expect(screen.getByRole('status')).toHaveTextContent('Huddle Room, Meeting Room are no longer available for booking.'),
+  )
+  await waitFor(() => expect(columnNames()).toEqual(['Classroom']))
+  expect(column('Classroom').getByRole('button', { name: /Planning/ })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // Settled: at most one refresh per room, and nothing more after a pause.
+  const roomRequests = api.callsTo('GET', '/rooms').length
+  expect(roomRequests).toBeGreaterThanOrEqual(2)
+  expect(roomRequests).toBeLessThanOrEqual(3)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(api.callsTo('GET', '/rooms')).toHaveLength(roomRequests)
+  expect(scheduleRequests(api).filter(([id, day]) => id !== HQ_ROOM.id && day === TOMORROW)).toHaveLength(2) // one 404 each
+})
+
+test('if every room on the Day view is gone, an error with Try again is shown, then that no room can be booked', async () => {
+  const api = createFakeApi()
+  withRooms(api)
+  const { user } = renderApp('/')
+  await scheduleLoaded()
+
+  for (const room of api.state.rooms) room.is_active = false
+  const releaseRooms = api.hold('GET', '/rooms')
+  await user.click(screen.getByRole('button', { name: 'Next day' }))
+
+  // Never a blank page: while the list is refreshed, the rooms' error and a way to retry.
+  expect(await screen.findByRole('alert')).toHaveTextContent('Room not found.')
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+
+  releaseRooms()
+  expect(await screen.findByText('No rooms are available to book.')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Room calendar' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Book a room' })).toBeDisabled()
 })
 
 // --- Rooms in My Bookings and booking details ----------------------------------------------

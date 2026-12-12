@@ -1,8 +1,9 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { useAvailabilities } from '../api/availability'
-import { errorMessage } from '../api/client'
-import { useRooms } from '../api/rooms'
+import { ApiError, errorMessage } from '../api/client'
+import { ROOMS_KEY, useRooms } from '../api/rooms'
 import type { Availability, Room, ScheduledBooking } from '../api/types'
 import { BookingDetailsDialog } from '../components/bookings/BookingDetailsDialog'
 import { NewBookingDialog } from '../components/bookings/NewBookingDialog'
@@ -42,6 +43,14 @@ type Open =
   | null
 
 const META = 'text-[0.8125rem] leading-[1.125rem] text-ink-secondary'
+
+/**
+ * GET /availability answers 404 only for a room that is not active (backend/app/api/availability.py):
+ * one deactivated since the room list was loaded. No other failure (network, 5xx) means this.
+ */
+function isRoomGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404
+}
 
 function bookingCount(data: Availability): string {
   const count = data.bookings.length
@@ -182,14 +191,40 @@ export function SchedulePage() {
   const shownRooms = !room ? [] : phone || view === 'week' ? [room] : roomList
   const requests = shownRooms.flatMap((item) => days.map((columnDay) => ({ day: columnDay, roomId: item.id })))
   const results = useAvailabilities(requests)
-  const loading = rooms.isPending || results.some((result) => result.isPending)
-  const failed = results.filter((result) => result.isError)
-  const ready = !!room && results.length > 0 && results.every((result) => result.data)
+  // A room deactivated while the page is open answers 404. The Day view leaves its column out and
+  // shows the other rooms; the room list is refreshed (below), which takes the room off the page.
+  const gone = results.map((result) => result.isError && isRoomGone(result.error))
+  const dropGone = !phone && view === 'day'
+  const kept = results.filter((_, index) => !(dropGone && gone[index]))
+  const loading = rooms.isPending || kept.some((result) => result.isPending)
+  // If every room shown is gone there is nothing else to show: their error is, with Try again.
+  const failed = (kept.length > 0 ? kept : results).filter((result) => result.isError)
+  const ready = !!room && kept.length > 0 && kept.every((result) => result.data)
   const slowLoad = useSlowNotice(loading)
 
   const [open, setOpen] = useState<Open>(null)
   const [picking, setPicking] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+
+  // Refresh the room list once for each room found gone, then say which room left. A room is
+  // acted on again only after it has left the page, so a list that still names it (say, a room
+  // reactivated meanwhile) cannot start a loop of refreshes.
+  const queryClient = useQueryClient()
+  const goneIds = [...new Set(requests.filter((_, index) => gone[index]).map((request) => request.roomId))]
+  const goneKey = goneIds.join(' ')
+  const goneNames = goneIds.map((id) => roomList.find((item) => item.id === id)?.name ?? 'A room')
+  const goneMessage =
+    goneNames.length === 1
+      ? `${goneNames[0]} is no longer available for booking.`
+      : `${goneNames.join(', ')} are no longer available for booking.`
+  const refreshedFor = useRef(new Set<string>())
+  useEffect(() => {
+    const current = goneKey ? goneKey.split(' ') : []
+    const fresh = current.filter((id) => !refreshedFor.current.has(id))
+    refreshedFor.current = new Set(current)
+    if (fresh.length === 0) return
+    void queryClient.invalidateQueries({ queryKey: ROOMS_KEY }).then(() => setNotice(goneMessage))
+  }, [goneKey, goneMessage, queryClient])
 
   // Day view: the day is over. Week view: the whole week is over (an earlier day of the
   // current week in the URL must not block booking the rest of it).
@@ -215,6 +250,7 @@ export function SchedulePage() {
   const columns: CalendarColumn[] = []
   if (ready && room) {
     results.forEach((result, index) => {
+      if (dropGone && gone[index]) return
       const data = result.data!
       if (view === 'week') {
         const columnDay = days[index]
