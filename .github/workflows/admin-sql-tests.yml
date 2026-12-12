@@ -1,7 +1,8 @@
 name: Admin provisioning SQL tests
 
-# Runs only the documented section 12 SQL tests (DEPLOYMENT.md) against a throwaway
-# PostgreSQL 16 on the runner. No secrets, no deployment, no access to Neon or Render.
+# Runs the documented section 12 SQL tests (DEPLOYMENT.md) against a throwaway PostgreSQL
+# on the runner, once per supported major version (production is 18.7). No secrets, no
+# deployment, no access to Neon or Render.
 on:
   push:
     branches: [ci/admin-sql-tests]
@@ -16,12 +17,19 @@ concurrency:
 
 jobs:
   admin-sql:
+    name: admin-sql (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
+    strategy:
+      fail-fast: false # report every version, even when one fails
+      matrix:
+        postgres: ["16", "18.7"]
+
     services:
+      # One container per matrix job: each version gets its own empty database.
       postgres:
-        image: postgres:16-alpine
+        image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_USER: atrium_ci # throwaway, exists only inside this job
           POSTGRES_PASSWORD: atrium_ci
@@ -29,7 +37,7 @@ jobs:
         ports:
           - 127.0.0.1:5432:5432
         options: >-
-          --health-cmd "pg_isready -U atrium_ci -d booking_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U atrium_ci -d booking_test"
           --health-interval 5s --health-timeout 3s --health-retries 20
 
     env:
@@ -41,6 +49,7 @@ jobs:
       OFFICE_TIMEZONE: Asia/Kuwait
       SLOT_MINUTES: "30"
       PYTHONDONTWRITEBYTECODE: "1"
+      EXPECTED_POSTGRES: ${{ matrix.postgres }}
 
     defaults:
       run:
@@ -74,19 +83,91 @@ jobs:
           print("test database: 127.0.0.1:5432/booking_test (runner-local)")
           PY
 
+      - name: Confirm the PostgreSQL server version
+        run: |
+          python - <<'PY'
+          import asyncio, os
+          import asyncpg
+          async def main():
+              conn = await asyncpg.connect(
+                  host="127.0.0.1", port=5432, user="atrium_ci", password="atrium_ci",
+                  database="booking_test", timeout=30,
+              )
+              try:
+                  version = await conn.fetchval("SHOW server_version")
+              finally:
+                  await conn.close()
+              version = version.split()[0]  # Debian builds append " (Debian ...)"
+              expected = os.environ["EXPECTED_POSTGRES"]
+              print(f"PostgreSQL server_version: {version} (expected {expected})")
+              assert version == expected or version.startswith(expected + "."), (
+                  f"server is {version}, expected {expected}"
+              )
+          asyncio.run(main())
+          PY
+
       - name: Run the admin provisioning SQL tests
         run: >-
           python -m pytest tests/test_admin_provisioning_sql.py
           -v -rs -p no:cacheprovider --junitxml=admin-sql-results.xml
 
-      - name: Require all six tests to have run (none skipped)
+      - name: Require every expected test to have run and passed
         if: always()
         run: |
           python - <<'PY'
+          import sys
           import xml.etree.ElementTree as ET
-          suite = ET.parse("admin-sql-results.xml").getroot()
-          suite = suite if suite.tag == "testsuite" else suite.find("testsuite")
-          counts = {k: int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")}
-          print(counts)
-          assert counts == {"tests": 6, "failures": 0, "errors": 0, "skipped": 0}, counts
+          from pathlib import Path
+
+          MODULE = "tests.test_admin_provisioning_sql"
+          # The tests that must always run here. More tests may be added to the file;
+          # they are checked by the totals below, never refused for being new.
+          EXPECTED = {
+              "test_section_12_documents_the_read_only_checks_one_grant_and_one_revoke",
+              "test_no_documented_sql_selects_a_password_hash",
+              "test_the_documented_procedure_works_exactly_as_written",
+              "test_the_documented_identification_reports_an_account_without_a_password",
+              "test_the_documented_grant_changes_nothing_for_a_deactivated_account",
+              "test_the_documented_grant_changes_nothing_when_no_account_matches",
+          }
+
+          report = Path("admin-sql-results.xml")
+          if not report.exists():
+              sys.exit("FAIL: no test report: pytest did not run (see the previous step)")
+          root = ET.parse(report).getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+
+          outcome: dict[str, str] = {}
+          for case in (c for s in suites for c in s.iter("testcase")):
+              if case.get("classname") != MODULE:
+                  continue
+              name = case.get("name", "")
+              if case.find("failure") is not None:
+                  state = "failed"
+              elif case.find("error") is not None:
+                  state = "errored"
+              elif case.find("skipped") is not None:
+                  state = "skipped"
+              else:
+                  state = "passed"
+              # A test reported twice (e.g. a teardown error) keeps its worst outcome.
+              if outcome.get(name, "passed") == "passed":
+                  outcome[name] = state
+
+          totals = {k: sum(int(s.get(k, 0)) for s in suites)
+                    for k in ("tests", "failures", "errors", "skipped")}
+          print(f"totals: {totals}")
+          problems = [f"missing: {n}" for n in sorted(EXPECTED - outcome.keys())]
+          problems += [f"{outcome[n]}: {n}" for n in sorted(EXPECTED & outcome.keys())
+                       if outcome[n] != "passed"]
+          if totals["failures"] or totals["errors"]:
+              problems.append(f"{totals['failures']} failure(s) and {totals['errors']} error(s) in the run")
+          for name in sorted(EXPECTED):
+              print(f"  {outcome.get(name, 'missing'):8} {name}")
+          extra = sorted(outcome.keys() - EXPECTED)
+          if extra:
+              print(f"  plus {len(extra)} further test(s): " + ", ".join(f"{n} ({outcome[n]})" for n in extra))
+          if problems:
+              sys.exit("FAIL:\n  " + "\n  ".join(problems))
+          print(f"OK: all {len(EXPECTED)} expected tests ran and passed")
           PY
