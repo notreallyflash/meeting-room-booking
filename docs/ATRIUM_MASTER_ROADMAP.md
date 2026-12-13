@@ -224,7 +224,7 @@ suite has not been run locally at this checkpoint; frontend evidence is CI only.
 
 | Feature | Status | Evidence | Acceptance criteria | Remaining work | Depends on |
 |---|---|---|---|---|---|
-| Sign in / sign out | Implemented | Code; Local tests (CI); Production: health checks passed 2026-12-13, sign-in smoke test not recorded | Generic error for wrong email or password; session cookie HttpOnly, Secure, SameSite=Lax; nothing in browser storage | Production smoke test (DEPLOYMENT §9 step 11) | — |
+| Sign in / sign out | Implemented | Code; Local tests (CI); Production: sign-in and sign-out smoke tests passed 2026-12-13 (DEPLOYMENT §9 step 11) | Generic error for wrong email or password; session cookie HttpOnly, Secure, SameSite=Lax; nothing in browser storage | — | — |
 | Self-registration with email verification | Implemented, **off in production** | Code; Local tests (CI); Mocked integration (Brevo, SMTP); owner-reported local end-to-end registration through Gmail SMTP on `atrium_v2_registration`; **External verification, local (2026-12-13):** real Brevo API delivery, then registration, password setup and sign-in on an isolated test database, and the used link refused on reuse (owner-reported browser results; database state checked read-only) | No account until the emailed link is used; same answer for new and existing addresses; domain allowlist enforced; completion does not sign in; never creates an admin | Production delivery through Render not yet tested; a real production registration needs `REGISTRATION_ENABLED=true` (D15) | Roadmap phase 1, step 5; D15 |
 | Password reset | **Decision required** | Code: none ("Ask your administrator"); no admin tool exists either | — | Decide a procedure (section 13, D6) | — |
 | Room Schedule, Day view | Implemented | Code; Local tests (CI) | All active rooms; free and booked slots; own bookings marked "Yours"; current-time marker; closed and past days handled | Scaling to many rooms is in UX Batch 2 (unmerged) | — |
@@ -357,12 +357,13 @@ timestamps accepted as UTC.
 | Neon branches: `production`; `backup-before-0012` (at 0004, never written); `rehearsal-0012` (0004 → 0012 rehearsed, PASS). `backup-at-migration` was **not** created | Recorded | DEPLOYMENT §5 |
 | PR #1 (release) merged into `deploy/render-neon-brevo` | Done 2026-12-12 13:47 UTC (merge `3a78688`) | GitHub |
 | Render deploy of `3a78688` | GitHub deployment record: success, 2026-12-12 13:55 UTC | Production (deploy record only) |
-| Post-deploy smoke tests (DEPLOYMENT §9 step 11) | **Partial.** 2026-12-13: `GET /api/v1/health/live` 200 `{"status":"ok"}`; `GET /api/v1/health` 200 `{"status":"ok","database":"ok","calendar_sync":"off"}`; `GET /api/v1/auth/registration` 200 `{"enabled":false}`. Sign-in, book and cancel, and the employee Admin notice and 403 are not recorded | Production (GET requests observed by a tool) |
+| Render deploy of `6a13f73` (PR #2 merge; CI configuration only, same application) | GitHub deployment record: success, 2026-12-13 08:28 UTC; **this is what production runs**; how it was started not recorded (owner to confirm) | Production (deploy record only) |
+| Post-deploy smoke tests (DEPLOYMENT §9 step 11) | **Done** 2026-12-13 against `6a13f73`. Health and registration GETs: 200 `ok`, `ok`/`ok`/`off`, `{"enabled":false}`. Record sheet, 12 of 12 PASS: sign-in; Day view today and next day (Classroom only, "Capacity not listed"); one booking created (201), listed, details (`calendar_sync` `disabled`), cancelled; `/admin` notice with no Admin API request; Admin API 403 "Office Administrators only"; sign-out. Leaves one cancelled "Smoke test" booking (Classroom, 2026-12-14 08:00–08:30). Not proven: overlap prevention and concurrency (CI only), `calendar_sync` writes and 0011, `admin_audit` | Production (GETs observed by a tool; record-sheet checks run and observed by a scripted browser after the owner signed in; account identity owner-reported, role observed) |
 | PR #2, permanent CI, merged | Done 2026-12-12 16:28 UTC (`6a13f73`); runs passed on PostgreSQL 16 and 18.7 | Local tests (CI) |
 | Branch protection / required checks on `deploy/render-neon-brevo` | Not available on the current GitHub plan (API answers 403) | GitHub |
 | PostgreSQL versions | CI 16.16 and 18.7; local native 18.7 (`atrium_v2_registration`); `docker-compose.yml` still `postgres:16-alpine` | Code; CI |
 | Manual deployment procedure, migration-before-deploy, Save-only environment edits | Documented | DEPLOYMENT §5, §9 |
-| Auto-Deploy off on the live service | `render.yaml` says off; live setting **owner to confirm** | DEPLOYMENT §9 step 7 |
+| Auto-Deploy off on the live service | **Off**: owner-verified in the Render dashboard, 2026-12-13 (not tool-verified); checked again before every future merge | Owner-reported; DEPLOYMENT §9 step 7 |
 | First Office Administrator in production (P0–P5) | **Not recorded** | DEPLOYMENT §12 |
 | Brevo delivery for the current release | **Partial.** Local, 2026-12-13: real Brevo API delivery and the full registration flow verified (External verification); the test API key was then revoked. Production: a separate key created, Render's outbound IP ranges authorised in Brevo, and the Brevo settings saved and deployed to Render (owner-reported). **Production delivery through Render not yet tested**; registration stays off (D15) | Owner-reported; External verification (local); DEPLOYMENT §7 |
 | Client IP header checks | Not verified | DEPLOYMENT §3 |
@@ -560,7 +561,7 @@ lost):
 | Item | Status |
 |---|---|
 | Neon `production` | 0012, verified by the owner's helper on 2026-12-12 |
-| Render | `3a78688` deployed successfully (deployment record); health and registration GET checks passed 2026-12-13; full smoke test not recorded |
+| Render | `6a13f73` deployed 2026-12-13 (deployment record; same application as `3a78688`); all smoke tests passed 2026-12-13; Auto-Deploy off (owner-verified) |
 | Registration | Off (`REGISTRATION_ENABLED=false`; observed 2026-12-13). Brevo configured and deployed (owner-reported); production delivery not yet tested (D15) |
 | Google Calendar sync | Off |
 | First Office Administrator | Not recorded |
@@ -639,10 +640,11 @@ a full diff and approved before it is applied.
 Depends on: nothing further (code is deployed). Independent of the local demonstration
 (phase 2); phases 1 and 2 can run in either order.
 
-1. Confirm Auto-Deploy is off on the live service (DEPLOYMENT §9 step 7).
+1. Confirm Auto-Deploy is off on the live service (DEPLOYMENT §9 step 7). (Done
+   2026-12-13: off, owner-verified.)
 2. Smoke tests (§9 step 11): health, sign-in, book and cancel, employee sees the Admin
-   notice and gets 403. (2026-12-13: health and registration GETs passed; the rest
-   pending.)
+   notice and gets 403. (Done 2026-12-13: all passed; one cancelled "Smoke test"
+   booking stays in history.)
 3. Provision the first Office Administrator (§12, P0–P5); check Admin views and the single
    audit row.
 4. Decide D1 and D2; if approved, add the three rooms through Admin and enter Classroom's

@@ -33,8 +33,10 @@ least the server's major version: section 6.
 **Status (2026-12-13).** Neon `production` was migrated from 0004 to 0012 on
 2026-12-12 by the owner, with the reviewed helper (section 5), and the helper's `verify`
 passed. PR #1 was merged and `3a78688` deployed to Render on 2026-12-12 (section 9,
-steps 9 and 10); on 2026-12-13 the health checks passed and registration was confirmed
-off. Brevo is verified locally and configured on Render, but production delivery is not
+steps 9 and 10). Production now runs `6a13f73` (deployed 2026-12-13; it adds only CI
+configuration). On 2026-12-13 the post-deploy smoke tests passed (step 11),
+registration was confirmed off, and the owner confirmed Auto-Deploy off (step 7).
+Brevo is verified locally and configured on Render, but production delivery is not
 yet tested (section 7), so registration stays off. Every step marked **VERIFY** must be
 checked on the real services before the supervisor is given the address.
 
@@ -713,13 +715,12 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 The infrastructure already exists:
 * the Neon project (PostgreSQL 18.7, Frankfurt);
 * **the Render service**, `https://meeting-room-booking-zzjb.onrender.com`. It was
-  created once; since 2026-12-12 it runs `3a78688` (step 10). **Do not create another
+  created once; since 2026-12-13 it runs `6a13f73` (step 10). **Do not create another
   service or apply the Blueprint again.** A second free service would also share
   the workspace's free hours (section 1).
 
-Steps 1 to 6 and 8 to 10 are done (status 2026-12-13). Step 7 (Auto-Deploy off) still
-needs the owner's confirmation, and step 11 is partly done. Each remaining step is run
-by the owner, in this order, and none may be skipped.
+Steps 1 to 11 are done (status 2026-12-13; step 7 owner-verified). Each remaining step
+is run by the owner, in this order, and none may be skipped.
 
 1. **Done: release commit.** The release is on `feat/g15-calendar-sync` and pushed
    (the release commit `b04715d` and documentation commits after it).
@@ -732,11 +733,13 @@ by the owner, in this order, and none may be skipped.
    committed in one transaction, `VERIFICATION: PASS`).
 6. **Done: explicit approval** for the production migration, after review of the
    production helper's own read-only `status` and `preflight` output (section 5, step A).
-7. **Confirm that the live Render service has Auto-Deploy off** (service
-   Settings). `render.yaml` says `autoDeployTrigger: "off"`, but the live service's
-   own setting is what counts, and the repository cannot show it. If auto-deploy is
-   on, any future merge into `deploy/render-neon-brevo` would deploy at once, before a
-   migration or a check could run. Confirm it is off before every future merge.
+7. **Done: Auto-Deploy confirmed off** on the live Render service (service Settings),
+   checked by the owner in the Render dashboard on 2026-12-13 (owner-verified; no tool
+   can read this setting). `render.yaml` says `autoDeployTrigger: "off"`, but the live
+   service's own setting is what counts, and the repository cannot show it. If
+   auto-deploy were on, any future merge into `deploy/render-neon-brevo` would deploy at
+   once, before a migration or a check could run, so the setting is checked again
+   before every future merge.
 8. **Done: `production` migrated to 0012** (2026-12-12) with the reviewed helper
    (section 5, steps 1 to 5); `verify` passed. The Render service was kept suspended
    until the deployment in step 10, which was completed on 2026-12-12.
@@ -753,6 +756,11 @@ by the owner, in this order, and none may be skipped.
     so the site was not to be used until the new deploy was live. The planned fallback,
     had the deploy or step 11 failed, was to suspend the service again and stop.
 
+    Later deploy: on 2026-12-13 Render deployed `6a13f73` (GitHub deployment record:
+    success, 08:28 UTC), the merge of PR #2. Compared with `3a78688` it changes only
+    `.github/workflows/ci.yml`, so the application and its frontend build are the
+    same. How that deploy was started is not recorded (owner to confirm).
+
     Compared with the previously deployed commit `2e2b867`, this release added **no
     required variable**; `render.yaml` added only the optional `GOOGLE_*` keys, which
     stayed unset. The procedure was to read every value first and change only what the
@@ -765,10 +773,26 @@ by the owner, in this order, and none may be skipped.
     * The `GOOGLE_*` settings stay unset (section 11).
     * `CLIENT_IP_HEADER` stays unset until section 3 is verified; never set
       `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`.
-11. **Smoke tests.** A green health check proves nothing about the schema (see
-    "Health checks are not schema checks" below). Status 2026-12-13: the two health
-    checks and `GET /api/v1/auth/registration` (`{"enabled":false}`) passed; the
-    sign-in, booking and Admin checks below are not yet recorded.
+11. **Done: smoke tests** (2026-12-13, against `6a13f73`). A green health check proves
+    nothing about the schema (see "Health checks are not schema checks" below).
+    * Observed by a tool (GET only): the two health checks and
+      `GET /api/v1/auth/registration` (`{"enabled":false}`) passed.
+    * 09:33 to 09:35 UTC, all 12 checks of the owner's record sheet passed, run in a
+      scripted, throwaway browser after the owner signed in by hand with an existing
+      non-admin employee account (the tool read only its role: `employee`). Observed:
+      the Day view for today and the next day (one room, Classroom, "Capacity not
+      listed"); one booking created (201, calendar sync `disabled`), listed under
+      Upcoming, opened (200, `disabled`) and cancelled (200, then listed under Past &
+      cancelled); `/admin` showed the notice and sent no Admin API request;
+      `GET /api/v1/admin/rooms` answered 403 "Office Administrators only"; sign-out.
+      No API answer was a 5xx.
+    * They leave one **cancelled** booking in production, "Smoke test" (Classroom,
+      2026-12-14 08:00 to 08:30), kept in history by design.
+    * They do not prove overlap prevention or safety under concurrent booking (the
+      evidence for those is CI), any `calendar_sync` write or the 0011 column, or
+      `admin_audit`.
+
+    The checks, for this and every later deploy:
     * `/api/v1/health/live` answers 200.
     * `/api/v1/health` reports `database: ok`. The first call after Neon has been
       idle can report `unavailable` while Neon resumes: repeat it once.
@@ -817,7 +841,13 @@ Google Calendar sync stays off until section 11 has been worked through.
 * So **neither proves that migration 0012 is installed**: only the real sign-in,
   booking and administrator tests of steps 11 and 12 do.
   * Signing in reads `employees.role` (0012).
-  * Every booking answer reads `calendar_sync` (0009 and 0011).
+  * `calendar_sync` (0009) with Google Calendar sync off, as in production: creating
+    or cancelling a booking neither writes nor reads it (the answer says `disabled`
+    without it). Only My Bookings, a booking's details and the Admin bookings list
+    read it (`booking_id` and `state`). Rows are written only while sync is on. The
+    0011 column `verify_absent_until` is used only by the sync worker, which does not
+    run while sync is off, so no ordinary test reaches it: the helper's `verify`
+    (section 5, owner-reported) is the evidence for it.
   * Admin reads `admin_audit` (0012).
 
 ## 10. Open findings kept for a business decision
