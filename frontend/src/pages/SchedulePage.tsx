@@ -16,8 +16,8 @@ import { DatePicker, DateStepper, RoomButton, ViewSwitch } from '../components/s
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Icon } from '../components/ui/Icon'
-import { Toast } from '../components/ui/Toast'
-import { withCalendarSyncNote } from '../lib/calendarSync'
+import { Toast, type ToastTone } from '../components/ui/Toast'
+import { calendarSyncTone, withCalendarSyncNote } from '../lib/calendarSync'
 import {
   anchorTime,
   formatDayNoYear,
@@ -36,6 +36,9 @@ import { useNow } from '../lib/useNow'
 import { SLOW_NOTICE, useSlowNotice } from '../lib/useSlowNotice'
 
 type View = 'day' | 'week'
+
+/** The narrowest a room's column may be in the Day view: name, title, time and "Yours" fit. */
+const DAY_COLUMN_MIN_PX = 168
 type Open =
   // fromRoomInfo: opened from a room's details popover (focus returns to its button on close)
   | { kind: 'new'; roomId?: string; day: string; start?: number; fromRoomInfo?: boolean }
@@ -204,7 +207,7 @@ export function SchedulePage() {
 
   const [open, setOpen] = useState<Open>(null)
   const [picking, setPicking] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ message: string; tone: ToastTone } | null>(null)
 
   // Refresh the room list once for each room found gone, then say which room left. A room is
   // acted on again only after it has left the page, so a list that still names it (say, a room
@@ -223,7 +226,7 @@ export function SchedulePage() {
     const fresh = current.filter((id) => !refreshedFor.current.has(id))
     refreshedFor.current = new Set(current)
     if (fresh.length === 0) return
-    void queryClient.invalidateQueries({ queryKey: ROOMS_KEY }).then(() => setNotice(goneMessage))
+    void queryClient.invalidateQueries({ queryKey: ROOMS_KEY }).then(() => setNotice({ message: goneMessage, tone: 'success' }))
   }, [goneKey, goneMessage, queryClient])
 
   // Day view: the day is over. Week view: the whole week is over (an earlier day of the
@@ -358,8 +361,15 @@ export function SchedulePage() {
       const now = Date.now()
       const todayDay = today()
       const pinned = measure()
+      // Many rooms: the calendar is its own scroll area (CalendarGrid), with the room
+      // headers pinned at its top. The page brings that area up under the toolbar, and the
+      // area scrolls to the time.
+      const area = element.closest<HTMLElement>('[data-calendar-scroll]')
+      const headHeight = head.current?.offsetHeight ?? 0
       const bodyTop = element.getBoundingClientRect().top + window.scrollY
       const maxScroll = document.documentElement.scrollHeight - window.innerHeight
+      const visiblePx = area ? area.clientHeight - headHeight : window.innerHeight - pinned
+      const lastOffset = area ? area.scrollHeight - area.clientHeight : maxScroll + pinned - bodyTop
       const shown = columns.flatMap((column) =>
         column.data.intervals
           .filter((interval) => interval.status === 'booked')
@@ -375,11 +385,11 @@ export function SchedulePage() {
       const anchor = anchorTime({
         now: now - shift,
         gridStart: span.start,
-        visibleMinutes: ((window.innerHeight - pinned) / ROW_PX) * span.slotMinutes,
+        visibleMinutes: (visiblePx / ROW_PX) * span.slotMinutes,
         isToday: hasToday,
         current: shown.filter((range) => range.today),
         shown,
-        latest: span.start + ((maxScroll + pinned - bodyTop) / ROW_PX) * span.slotMinutes * 60_000,
+        latest: span.start + (lastOffset / ROW_PX) * span.slotMinutes * 60_000,
       })
       const offset = (minutesFromTop(anchor, span.start) / span.slotMinutes) * ROW_PX
       // Show the hour label on the edge whole (it reaches 8px above its line, 11px with
@@ -391,10 +401,14 @@ export function SchedulePage() {
       const pad = endsNearEdge || anchor <= span.start ? 0 : LABEL_PX
       // The rows start exactly at the pinned edge: a booking that ends at the anchor
       // stays fully under the headers (no sliver), one that starts there is whole.
-      window.scrollTo({
-        top: Math.max(0, bodyTop + offset - pinned - pad),
-        behavior: smooth && !prefersReducedMotion() ? 'smooth' : 'auto',
-      })
+      const behavior = smooth && !prefersReducedMotion() ? 'smooth' : 'auto'
+      if (area) {
+        const areaTop = area.getBoundingClientRect().top + window.scrollY
+        window.scrollTo({ top: Math.max(0, areaTop - (pinned - headHeight)), behavior })
+        area.scrollTo({ top: Math.max(0, offset - pad), behavior })
+      } else {
+        window.scrollTo({ top: Math.max(0, bodyTop + offset - pinned - pad), behavior })
+      }
       return true
     },
     [measure],
@@ -508,6 +522,19 @@ export function SchedulePage() {
   const openBooking = (booking: ScheduledBooking, bookingRoom: Room) =>
     setOpen({ kind: 'details', booking: fromSchedule(booking, bookingRoom.id) })
 
+  // An empty bookable day: the one hint on how to book. On wider screens it sits in the
+  // pinned toolbar, because the opening scroll to the current time would otherwise hide
+  // it under the toolbar; the phone layout does not scroll on opening, so it stays with
+  // the other notices there.
+  const emptyDayHint = nothingBooked && (
+    <p
+      data-empty-day-hint
+      className={`rounded-[10px] border border-clay-line bg-accent-soft px-4 text-ink-secondary ${phone ? 'py-2.5' : 'basis-full py-2'}`}
+    >
+      Nothing is booked yet. Choose any available time to book it.
+    </p>
+  )
+
   // ---- Messages: loading, errors, and a day that cannot be booked (one at a time) ----
   const notices: ReactNode = (
     <div className="space-y-3 empty:hidden">
@@ -554,11 +581,7 @@ export function SchedulePage() {
           {shownRooms.length === 1 ? "The room can't be booked on this day." : "The rooms can't be booked on this day."}
         </Alert>
       )}
-      {nothingBooked && (
-        <p className="rounded-[10px] border border-clay-line bg-accent-soft px-4 py-2.5 text-ink-secondary">
-          Nothing is booked yet. Choose any available time to book it.
-        </p>
-      )}
+      {phone && emptyDayHint}
     </div>
   )
 
@@ -574,7 +597,7 @@ export function SchedulePage() {
 
   const dialogs = (
     <>
-      <Toast message={notice} onDismiss={() => setNotice(null)} />
+      <Toast message={notice?.message ?? null} tone={notice?.tone} onDismiss={() => setNotice(null)} />
       {picking && rooms.data && (
         <RoomPickerDialog
           rooms={rooms.data}
@@ -605,9 +628,10 @@ export function SchedulePage() {
             // Name the room unless it is the only room on screen.
             const onlyRoom = shownRooms.length === 1 ? shownRooms[0].id : null
             const where = booking.room_id !== onlyRoom ? roomNameFor(rooms.data, booking.room_id) : undefined
-            setNotice(
-              withCalendarSyncNote(describeBooking(where ? `Booked in ${where}` : 'Booked', booking), booking.calendar_sync),
-            )
+            setNotice({
+              message: withCalendarSyncNote(describeBooking(where ? `Booked in ${where}` : 'Booked', booking), booking.calendar_sync),
+              tone: calendarSyncTone(booking.calendar_sync),
+            })
           }}
         />
       )}
@@ -636,7 +660,10 @@ export function SchedulePage() {
               { replaces: (element) => element.matches('[data-booking]'), waitMs: 1500 },
             )
             setOpen(null)
-            setNotice(withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true))
+            setNotice({
+              message: withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true),
+              tone: calendarSyncTone(calendarSync),
+            })
           }}
         />
       )}
@@ -714,6 +741,7 @@ export function SchedulePage() {
             Book a room
           </Button>
         </div>
+        {emptyDayHint}
       </div>
 
       <div className="space-y-4 px-6 pb-10">
@@ -725,6 +753,8 @@ export function SchedulePage() {
             span={span}
             now={now}
             narrow={view === 'week'}
+            // Day view: rooms stay readable; with more rooms than fit, the calendar scrolls sideways.
+            minColumnPx={view === 'day' ? DAY_COLUMN_MIN_PX : undefined}
             headRef={head}
             bodyRef={body}
             onBook={(bookingRoom, columnDay, start) => setOpen({ kind: 'new', roomId: bookingRoom.id, day: columnDay, start })}

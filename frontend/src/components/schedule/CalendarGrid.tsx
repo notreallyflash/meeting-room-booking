@@ -1,4 +1,16 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react'
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from 'react'
 import type { Availability, Room, ScheduledBooking } from '../../api/types'
 import { minutesFromTop, ROW_PX, spokenBookingTimes, type GridSpan } from '../../lib/calendar'
 import { bookableRanges, startOptions } from '../../lib/schedule'
@@ -6,7 +18,8 @@ import { formatDay, formatTime, formatTimeRange, officeDay, OFFICE_UTC_OFFSET_MS
 import { Icon } from '../ui/Icon'
 
 const MINUTE = 60_000
-const AXIS = '56px'
+const AXIS_PX = 56
+const AXIS = `${AXIS_PX}px`
 
 export interface CalendarColumn {
   key: string
@@ -25,6 +38,12 @@ interface CalendarGridProps {
   now: number
   /** Narrow columns (the Week view, and every view below 1100px): short times in 30-minute blocks. */
   narrow: boolean
+  /**
+   * The narrowest a column may be (Day view: 168px, so names, titles, times and "Yours"
+   * stay readable). When the columns cannot all be this wide, the calendar scrolls inside
+   * itself. Left out (Week view): the columns share the width, however narrow.
+   */
+  minColumnPx?: number
   headRef?: Ref<HTMLDivElement>
   bodyRef?: Ref<HTMLDivElement>
   onBook: (room: Room, day: string, start: number) => void
@@ -44,12 +63,53 @@ interface CalendarGridProps {
  *
  * The page scrolls, not the calendar: its header row stays pinned below the toolbar,
  * and a booking partly scrolled away keeps its title in view.
+ *
+ * Many rooms (Day view, `minColumnPx`): when the columns cannot all be that wide, the
+ * calendar becomes its own scroll area, as tall as the screen below the toolbar, so its
+ * horizontal scrollbar is in view. Inside it the room headers stay pinned at the top, the
+ * time axis on the left, and booking titles below the headers; edge fades and a note say
+ * more rooms are off to the side. When the rooms fit, nothing changes.
  */
-export function CalendarGrid({ label, columns, span, now, narrow, headRef, bodyRef, onBook, onOpen }: CalendarGridProps) {
+export function CalendarGrid({
+  label,
+  columns,
+  span,
+  now,
+  narrow,
+  minColumnPx,
+  headRef,
+  bodyRef,
+  onBook,
+  onOpen,
+}: CalendarGridProps) {
   const slotMs = span.slotMinutes * MINUTE
   const rows = Math.max(1, Math.round((span.end - span.start) / slotMs))
   const y = (minutes: number) => (minutes / span.slotMinutes) * ROW_PX
-  const template = `${AXIS} repeat(${columns.length}, minmax(0, 1fr))`
+  const scroll = useScrollMode(columns.length, minColumnPx)
+  const template = `${AXIS} repeat(${columns.length}, minmax(${scroll.on ? `${minColumnPx}px` : '0'}, 1fr))`
+  // Scroll mode: the grid is at least this wide, so its pinned header's background spans it.
+  const gridWidth = scroll.on ? { minWidth: scroll.needed } : undefined
+  const noteId = useId()
+
+  // Scroll mode: the browser scrolls a focused slot or booking into view without knowing
+  // about the pinned axis and headers (it ignores scroll-padding on focus), so it can stop
+  // under them, or only partly in view. Afterwards, move it fully clear (8px gap).
+  function keepClearOfPinned(event: FocusEvent<HTMLDivElement>) {
+    const area = event.currentTarget
+    const target = event.target as HTMLElement
+    if (!target.closest('[data-slot], [data-booking]')) return
+    requestAnimationFrame(() => {
+      const box = target.getBoundingClientRect()
+      const edge = area.getBoundingClientRect()
+      const left = box.left - (edge.left + AXIS_PX)
+      const right = box.right - (edge.left + area.clientWidth)
+      const top = box.top - (edge.top + scroll.headHeight)
+      const bottom = box.bottom - (edge.top + area.clientHeight)
+      const dx = left < 0 ? left - 8 : right > 0 ? right + 8 : 0
+      const dy = top < 0 ? top - 8 : bottom > 0 ? bottom + 8 : 0
+      if (dx || dy) area.scrollBy?.({ left: dx, top: dy })
+    })
+  }
   const todayDay = officeDay(now)
 
   // Every bookable slot, per column: the same times the booking form offers.
@@ -136,13 +196,47 @@ export function CalendarGrid({ label, columns, span, now, narrow, headRef, bodyR
   }
 
   return (
-    <section aria-label={label} className="rounded-[10px] border border-line bg-surface">
+    <section
+      ref={scroll.section}
+      aria-label={label}
+      aria-describedby={scroll.on ? noteId : undefined}
+      className="rounded-[10px] border border-line bg-surface"
+    >
+      {scroll.on && (
+        <p id={noteId} className="border-b border-line px-4 py-2 text-[0.8125rem] text-ink-secondary">
+          {columns.length} rooms. Scroll sideways to see them all; the arrow keys also move between rooms.
+        </p>
+      )}
+      <div className="relative">
       <div
-        ref={headRef}
-        className="sticky top-[var(--head-top,112px)] z-20 grid rounded-t-[10px] border-b border-line bg-surface shadow-[0_-6px_0_var(--color-canvas)]"
-        style={{ gridTemplateColumns: template }}
+        ref={scroll.scroller}
+        data-calendar-scroll={scroll.on ? '' : undefined}
+        onScroll={scroll.on ? scroll.check : undefined}
+        onFocus={scroll.on ? keepClearOfPinned : undefined}
+        className={scroll.on ? 'scrollbar-visible overflow-auto' : undefined}
+        // Booking titles pin just below the room headers of this scroll area.
+        style={
+          scroll.on
+            ? ({ maxHeight: 'calc(100dvh - var(--head-top, 112px) - 16px)', '--grid-top': `${scroll.headHeight}px` } as CSSProperties)
+            : undefined
+        }
       >
-        <div className="flex items-end justify-end pr-2.5 pb-2.5 text-xs font-semibold tracking-[0.02em] text-ink-secondary">
+      <div
+        ref={(element) => {
+          scroll.head.current = element
+          if (typeof headRef === 'function') headRef(element)
+          else if (headRef) headRef.current = element
+        }}
+        className={`sticky z-20 grid border-b border-line bg-surface ${
+          scroll.on ? 'top-0' : 'top-[var(--head-top,112px)] rounded-t-[10px] shadow-[0_-6px_0_var(--color-canvas)]'
+        }`}
+        style={{ gridTemplateColumns: template, ...gridWidth }}
+      >
+        <div
+          className={`flex items-end justify-end pr-2.5 pb-2.5 text-xs font-semibold tracking-[0.02em] text-ink-secondary ${
+            scroll.on ? 'sticky left-0 z-[1] bg-surface' : ''
+          }`}
+        >
           Time
         </div>
         {columns.map((column) => (
@@ -165,9 +259,13 @@ export function CalendarGrid({ label, columns, span, now, narrow, headRef, bodyR
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) focusedSlot.current = null
         }}
         className="relative grid"
-        style={{ gridTemplateColumns: template, height: rows * ROW_PX }}
+        style={{ gridTemplateColumns: template, height: rows * ROW_PX, ...gridWidth }}
       >
-        <div aria-hidden="true" className="relative">
+        {/* The time axis. In scroll mode it stays on the left, over the rooms scrolling under it. */}
+        <div
+          aria-hidden="true"
+          className={scroll.on ? 'sticky left-0 z-[6] bg-surface shadow-[1px_0_0_var(--color-line)]' : 'relative'}
+        >
           {hours.map((hour) => (
             <span
               key={hour.minutes}
@@ -179,6 +277,16 @@ export function CalendarGrid({ label, columns, span, now, narrow, headRef, bodyR
               {hour.label}
             </span>
           ))}
+          {/* The current time, in the axis (so it stays with it when the rooms scroll). */}
+          {showNow && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1 z-[4] -translate-y-1/2 rounded bg-accent px-1.5 py-0.5 text-xs font-bold text-on-accent"
+              style={{ top: y(nowMinutes) }}
+            >
+              {formatTime(now)}
+            </span>
+          )}
         </div>
 
         {/* Hour lines and half-hour rules, behind every column. */}
@@ -256,9 +364,8 @@ export function CalendarGrid({ label, columns, span, now, narrow, headRef, bodyR
           )
         })}
 
-        {showNow && (
-          <>
-            {nowColumns.map(({ index }) => (
+        {showNow &&
+            nowColumns.map(({ index }) => (
               <div
                 key={index}
                 aria-hidden="true"
@@ -274,15 +381,25 @@ export function CalendarGrid({ label, columns, span, now, narrow, headRef, bodyR
                 }
               />
             ))}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute left-1 z-[4] -translate-y-1/2 rounded bg-accent px-1.5 py-0.5 text-xs font-bold text-on-accent"
-              style={{ top: y(nowMinutes) }}
-            >
-              {formatTime(now)}
-            </span>
-          </>
-        )}
+      </div>
+      </div>
+      {/* More rooms off to the side: the grid fades out on that side (the note says it in words). */}
+      {scroll.before && (
+        <span
+          aria-hidden="true"
+          data-calendar-more="before"
+          className="pointer-events-none absolute top-0 z-30 w-8 bg-linear-to-r from-surface to-transparent"
+          style={{ left: AXIS, bottom: scroll.bar.bottom }}
+        />
+      )}
+      {scroll.after && (
+        <span
+          aria-hidden="true"
+          data-calendar-more="after"
+          className="pointer-events-none absolute top-0 z-30 w-8 bg-linear-to-l from-surface to-transparent"
+          style={{ right: scroll.bar.right, bottom: scroll.bar.bottom }}
+        />
+      )}
       </div>
 
       <ul
@@ -438,6 +555,63 @@ function BookingBlock({ booking, day, top, height, ended, narrow, onOpen }: Book
  * changes size (a resize, or being shown again after a session check), and when the
  * web font has loaded; not on every render.
  */
+/**
+ * Whether the calendar scrolls inside itself: on when the columns at their minimum width
+ * (plus the axis) are wider than the calendar. Also measures, for the scroll area, the
+ * pinned header's height, which sides have rooms out of view, and the scrollbars' sizes.
+ */
+function useScrollMode(count: number, minColumnPx: number | undefined) {
+  const section = useRef<HTMLElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const head = useRef<HTMLDivElement | null>(null)
+  const needed = minColumnPx ? AXIS_PX + count * minColumnPx : 0
+  const [state, setState] = useState({ on: false, headHeight: 0, before: false, after: false, right: 0, bottom: 0 })
+
+  const check = useCallback(() => {
+    const width = section.current?.clientWidth
+    if (!width) return // hidden or not laid out (and jsdom): keep the page-scrolling layout
+    const on = needed > 0 && width < needed
+    const area = scroller.current
+    const next = {
+      on,
+      headHeight: head.current?.offsetHeight ?? 0,
+      before: on && !!area && area.scrollLeft > 1,
+      after: on && !!area && area.scrollLeft + area.clientWidth < area.scrollWidth - 1,
+      right: on && area ? area.offsetWidth - area.clientWidth : 0,
+      bottom: on && area ? area.offsetHeight - area.clientHeight : 0,
+    }
+    setState((current) =>
+      (Object.keys(next) as (keyof typeof next)[]).every((key) => current[key] === next[key]) ? current : next,
+    )
+  }, [needed])
+
+  // After every render (rooms, bookings, the mode itself), on resize, and when the
+  // calendar or its header change size.
+  useLayoutEffect(() => {
+    check()
+  })
+  useLayoutEffect(() => {
+    window.addEventListener('resize', check)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => check()) : null
+    if (section.current) observer?.observe(section.current)
+    if (head.current) observer?.observe(head.current)
+    return () => {
+      window.removeEventListener('resize', check)
+      observer?.disconnect()
+    }
+  }, [check])
+
+  return {
+    ...state,
+    bar: { right: state.right, bottom: state.bottom },
+    needed,
+    section,
+    scroller,
+    head,
+    check,
+  }
+}
+
 function useFitContent(body: RefObject<HTMLDivElement | null>, content: string) {
   useLayoutEffect(() => {
     const root = body.current

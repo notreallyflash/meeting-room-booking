@@ -96,7 +96,7 @@ export function CompleteRegistrationPage() {
           </p>
           <Link
             to="/signup"
-            className="inline-flex h-10 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-strong"
+            className="inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-strong sm:h-10"
           >
             Request a new link
           </Link>

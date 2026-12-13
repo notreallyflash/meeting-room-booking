@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useRef, useState, type FocusEvent, type FormEvent } from 'react'
 import { useAvailability } from '../../api/availability'
 import { useCreateBooking } from '../../api/bookings'
 import { ApiError, errorMessage } from '../../api/client'
@@ -32,6 +32,46 @@ const ROOM_NOT_BOOKABLE = 'This room is not available for booking.'
 function roomOption(room: Room): string {
   const capacity = capacityLabel(room)
   return capacity ? `${room.name} (${capacity.toLowerCase()})` : room.name
+}
+
+/** Gap kept between what the focused field shows and the pinned actions. */
+const ACTIONS_GAP_PX = 12
+
+/**
+ * How far to scroll so a focused field, and the hint or error that describes it
+ * (aria-describedby), end ACTIONS_GAP_PX above the pinned actions; 0 if they already do.
+ * Never so far that the field's own top would leave the top of the dialog.
+ */
+function scrollToClearActions(field: Element, actions: Element, dialog: Element | null): number {
+  const form = actions.closest('form') ?? field.ownerDocument
+  const described = (field.getAttribute('aria-describedby') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => form.querySelector(`[id="${CSS.escape(id)}"]`))
+    .filter((element): element is Element => element !== null)
+  const bottom = Math.max(...[field, ...described].map((element) => element.getBoundingClientRect().bottom))
+  const hidden = bottom - actions.getBoundingClientRect().top + ACTIONS_GAP_PX
+  if (hidden <= 0) return 0
+  const room = dialog ? field.getBoundingClientRect().top - dialog.getBoundingClientRect().top : hidden
+  return Math.max(0, Math.min(hidden, room))
+}
+
+/**
+ * Phones pin the form's actions to the dialog's bottom. The browser scrolls a focused field
+ * into view without knowing that, so it can stop behind them, its hint even more so: scroll
+ * both clear. Wider screens keep the actions in the flow, below every field and hint, so
+ * this does nothing there.
+ */
+function keepClearOfActions(event: FocusEvent<HTMLFormElement>) {
+  const field = event.target
+  const actions = event.currentTarget.querySelector('[data-dialog-actions]')
+  if (!actions || actions.contains(field)) return
+  // After the browser's own scroll into view, which follows the focus.
+  requestAnimationFrame(() => {
+    const dialog = field.closest('dialog')
+    const top = scrollToClearActions(field, actions, dialog)
+    if (top > 0) dialog?.scrollBy?.({ top })
+  })
 }
 
 interface NewBookingDialogProps {
@@ -223,7 +263,7 @@ export function NewBookingDialog({
 
   return (
     <Dialog title={`Book ${room?.name ?? 'a room'}`} onClose={close} closeDisabled={saving} size="lg">
-      <form onSubmit={submit} noValidate className="space-y-4">
+      <form onSubmit={submit} noValidate onFocus={keepClearOfActions} className="space-y-4">
         {failure && <Alert tone="error">{failure}</Alert>}
         <TextField
           label="Title"
@@ -399,8 +439,13 @@ export function NewBookingDialog({
           hint="Only you can see the description."
         />
 
-        {/* Phones: full-width buttons, primary on top. Wider: right-aligned, primary last. */}
-        <div className="flex flex-col-reverse gap-2 border-t border-line pt-4 sm:flex-row sm:justify-end">
+        {/* Phones: the two actions share one row, pinned to the bottom of the dialog while the
+            form scrolls behind it, so Book and Close are always in reach. Wider: right-aligned,
+            primary last, in the flow. */}
+        <div
+          data-dialog-actions
+          className="flex gap-2 border-t border-line pt-4 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-5 max-sm:-mb-5 max-sm:bg-surface max-sm:px-5 max-sm:pb-5 sm:justify-end [&>*]:max-sm:flex-1"
+        >
           <Button onClick={close} disabled={saving} className="w-full sm:w-auto">
             Close
           </Button>

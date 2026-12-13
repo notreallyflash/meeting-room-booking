@@ -1,9 +1,14 @@
 # Meeting Room Booking
 
-Internal booking system for the single HQ meeting room.
+Internal meeting-room booking system for one office: room schedules for several rooms,
+bookings, an Office Administrator area with an audit trail, and optional Google
+Calendar sync.
 React (Vite, TypeScript) frontend, FastAPI backend, PostgreSQL database.
 
-**Status:** Phase 2 (booking API) complete. The web interface comes in Phase 3.
+**Status:** the multi-room application (migration head 0012) is deployed to
+production. Production room provisioning and the first production Office
+Administrator are still pending. Remaining work, including Find a Room, and open
+decisions are tracked in `docs/ATRIUM_MASTER_ROADMAP.md`.
 
 ## Prerequisites
 
@@ -685,8 +690,10 @@ Known limits of this design:
 
 - **Duplicates:** idempotency is best effort; a duplicate event cannot be ruled out
   completely.
-- **Events deleted by hand** in Google Calendar are not recreated: retrying reports
-  `"failed"`.
+- **Events deleted by hand** in Google Calendar are restored under the same id only
+  with `GOOGLE_CALENDAR_RESTORE_DELETED=true`; with the default `false` the booking's
+  sync is marked failed and health reports `degraded` (see "Events deleted by hand"
+  above). Restoring is tested with mocked Google answers only.
 - **Renaming a room** does not update existing events; each keeps the old location
   until it is retried.
 

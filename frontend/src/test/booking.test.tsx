@@ -134,6 +134,120 @@ test('on a phone, clicking an available time opens the dialog at that time', asy
   await waitFor(() => expect(dialog.getByLabelText('Start')).toHaveDisplayValue('14:00'))
 })
 
+test('the booking form’s actions share one row, pinned to the dialog’s bottom on phones', async () => {
+  // jsdom applies no CSS: the row's classes are checked here, the real layout in the browser.
+  createFakeApi()
+  const { user } = renderApp('/')
+  await user.click(await screen.findByRole('button', { name: 'Book a room' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Book Classroom' }))
+
+  const book = dialog.getByRole('button', { name: 'Book room' })
+  const close = dialog.getByRole('button', { name: 'Close' })
+  const actions = book.parentElement!
+  expect(actions).toHaveAttribute('data-dialog-actions')
+  expect(actions).toContainElement(close)
+  expect(actions).toHaveClass('flex', 'max-sm:sticky', 'max-sm:bottom-0', 'max-sm:bg-surface', 'sm:justify-end')
+  expect(actions).not.toHaveClass('flex-col-reverse')
+  // Close first, the primary action last, as on wider screens; both still 44px tall on phones.
+  expect(close.compareDocumentPosition(book) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(book).toHaveClass('h-11')
+  expect(close).toHaveClass('h-11')
+})
+
+test('while saving, the pinned action row keeps both actions off and Escape cannot dismiss the dialog', async () => {
+  // The phone action row (UX Batch 1) must keep the saving guard (closeDisabled, one booking).
+  const api = createFakeApi()
+  const { user } = renderApp('/')
+  const dialog = await openNewBooking(user)
+  await user.type(dialog.getByLabelText('Title'), 'Design review')
+  await user.selectOptions(dialog.getByLabelText('Start'), '11:00')
+  const release = api.hold('POST', '/bookings')
+
+  await user.click(dialog.getByRole('button', { name: 'Book room' }))
+  const saving = await dialog.findByRole('button', { name: 'Booking…' })
+  const actions = saving.parentElement!
+  expect(actions).toHaveAttribute('data-dialog-actions')
+  expect(saving).toBeDisabled()
+  expect(within(actions).getByRole('button', { name: 'Close' })).toBeDisabled()
+  expect(dialog.getByRole('button', { name: 'Close dialog' })).toBeDisabled()
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('dialog', { name: 'Book Classroom' })).toBeInTheDocument()
+
+  release()
+  expect(await screen.findByRole('status')).toHaveTextContent('Booked: Design review')
+  expect(api.callsTo('POST', '/bookings')).toHaveLength(1)
+})
+
+test('a focused field hidden behind the pinned action row is scrolled clear of it; others are left alone', async () => {
+  // jsdom has no layout: the positions are stubbed. On wider screens the row is in the flow,
+  // below every field, so nothing is ever hidden and nothing scrolls.
+  createFakeApi()
+  const { user } = renderApp('/')
+  const dialog = await openNewBooking(user)
+  const element = screen.getByRole('dialog', { name: 'Book Classroom' }) as HTMLDialogElement
+  const scrollBy = vi.fn()
+  element.scrollBy = scrollBy
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    callback(0)
+    return 0
+  })
+  const at = (node: HTMLElement, top: number, bottom: number) =>
+    vi.spyOn(node, 'getBoundingClientRect').mockReturnValue({ top, bottom } as DOMRect)
+  const book = dialog.getByRole('button', { name: 'Book room' })
+  at(book.parentElement!, 600, 680)
+
+  const description = dialog.getByLabelText(/^Description/)
+  at(description, 520, 640) // its bottom 40px under the row's top
+  act(() => description.focus())
+  expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 52 }) // 40 + the 12px gap
+
+  const title = dialog.getByLabelText('Title')
+  at(title, 100, 140) // well clear of the row
+  act(() => title.focus())
+  act(() => book.focus()) // the row's own buttons are never moved
+  expect(scrollBy).toHaveBeenCalledTimes(1)
+  frame.mockRestore()
+})
+
+test('a focused field’s hint is scrolled clear of the pinned action row too, never the field’s top out of view', async () => {
+  // Found at 320px: the Description field was clear, its hint ("Only you can see the
+  // description.") stayed half behind the row. The hint is found through aria-describedby,
+  // as for any field. jsdom has no layout: the positions are stubbed.
+  createFakeApi()
+  const { user } = renderApp('/')
+  const dialog = await openNewBooking(user)
+  const element = screen.getByRole('dialog', { name: 'Book Classroom' }) as HTMLDialogElement
+  const scrollBy = vi.fn()
+  element.scrollBy = scrollBy
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    callback(0)
+    return 0
+  })
+  const at = (node: Element, top: number, bottom: number) =>
+    vi.spyOn(node, 'getBoundingClientRect').mockReturnValue({ top, bottom } as DOMRect)
+  at(element, 0, 680)
+  at(dialog.getByRole('button', { name: 'Book room' }).parentElement!, 600, 680)
+
+  const description = dialog.getByLabelText(/^Description/)
+  const hint = dialog.getByText('Only you can see the description.')
+  expect(description.getAttribute('aria-describedby')?.split(' ')).toContain(hint.id)
+  at(description, 500, 590) // the field itself clear of the row (top 600)...
+  at(hint, 594, 610) // ...its hint 10px behind it
+  act(() => description.focus())
+  expect(scrollBy).toHaveBeenLastCalledWith({ top: 22 }) // 10 + the 12px gap
+
+  // A tall field and hint near the dialog's top: scroll at most until the field's top
+  // reaches the dialog's top, so what is being typed into never leaves the view.
+  const title = dialog.getByLabelText('Title')
+  const titleHint = dialog.getByText('Everyone can see the title on the schedule.')
+  at(title, 30, 580)
+  at(titleHint, 584, 700)
+  act(() => title.focus())
+  expect(scrollBy).toHaveBeenLastCalledWith({ top: 30 })
+  expect(scrollBy).toHaveBeenCalledTimes(2)
+  frame.mockRestore()
+})
+
 // --- Invalid selections cannot be made -------------------------------------------------
 
 test('start times exclude the past and anything already booked', async () => {

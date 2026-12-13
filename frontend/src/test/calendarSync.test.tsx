@@ -1,10 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import { CALENDAR_PENDING_REFRESH_MS, pendingRefreshInterval } from '../api/bookings'
 import { ApiError, apiRequest, REQUEST_TIMEOUT_MS, TIMEOUT_MESSAGE } from '../api/client'
 import type { Booking, CalendarSyncStatus } from '../api/types'
-import { calendarSyncLabel, calendarSyncNote } from '../lib/calendarSync'
+import { calendarSyncLabel, calendarSyncNote, calendarSyncTone } from '../lib/calendarSync'
 import { at, createFakeApi, TODAY } from './fakeApi'
 import { renderApp } from './renderApp'
 
@@ -33,7 +33,7 @@ test.each([
   ],
   [
     'failed',
-    'Booked: Design review, Sun 6 Dec 2026, 11:00 – 12:00. Google Calendar could not be updated. Open the booking to try again.',
+    'Booked: Design review, Sun 6 Dec 2026, 11:00 – 12:00. Google Calendar could not be updated: the booking is saved, but it is not in your calendar yet. Open the booking to try again.',
   ],
 ] as const)('a new booking whose calendar is %s says so, and only when it matters', async (state, expected) => {
   const api = createFakeApi()
@@ -46,6 +46,28 @@ test.each([
   await waitFor(() => expect(notice.textContent?.trim().startsWith(expected)).toBe(true))
   expect(notice.textContent).not.toMatch(/Google Calendar.*Google Calendar/)
   if (state === 'synced' || state === 'disabled') expect(notice).not.toHaveTextContent('Google Calendar')
+  // A failure is never shown as a success: it is a warning, not the green confirmation.
+  expect(notice).toHaveAttribute('data-tone', state === 'failed' ? 'warning' : 'success')
+})
+
+test('a calendar failure stays on screen until it is dismissed', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const api = createFakeApi()
+    api.state.calendarSync = 'failed'
+    const { user } = renderApp('/')
+    await bookFromSchedule(user)
+    const notice = await screen.findByRole('status')
+    await waitFor(() => expect(notice).toHaveTextContent('not in your calendar yet'))
+
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(notice).toHaveTextContent('not in your calendar yet')
+
+    await user.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText(/not in your calendar yet/)).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('a cancellation whose event could not be removed says so', async () => {
@@ -60,8 +82,9 @@ test('a cancellation whose event could not be removed says so', async () => {
   await user.click(dialog.getByRole('button', { name: 'Yes, cancel booking' }))
 
   expect(await screen.findByRole('status')).toHaveTextContent(
-    'Cancelled: Team sync, Sun 6 Dec 2026, 13:00 – 14:00. The event could not be removed from Google Calendar. Open the booking to try again.',
+    'Cancelled: Team sync, Sun 6 Dec 2026, 13:00 – 14:00. The event could not be removed from Google Calendar, so it is still there. Open the booking to try again.',
   )
+  expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'warning')
 })
 
 test('a failed calendar update shows in the details and can be tried again', async () => {
@@ -76,11 +99,11 @@ test('a failed calendar update shows in the details and can be tried again', asy
   await user.click(await screen.findByRole('button', { name: /Team sync/ }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Team sync' }))
 
-  expect(await dialog.findByText('Not updated')).toBeInTheDocument()
+  expect(await dialog.findByText('Not in your calendar yet')).toBeInTheDocument()
   api.state.calendarSync = 'synced'
   await user.click(dialog.getByRole('button', { name: 'Try again' }))
 
-  expect(await dialog.findByText('Up to date')).toBeInTheDocument()
+  expect(await dialog.findByText('In your calendar')).toBeInTheDocument()
   expect(dialog.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   const retries = api.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/calendar-sync'))
   expect(retries).toHaveLength(1)
@@ -129,9 +152,15 @@ test('with sync off the details show no Google Calendar row', async () => {
 })
 
 test('the labels and notes for each state', () => {
-  expect(calendarSyncLabel('synced')).toBe('Up to date')
+  expect(calendarSyncLabel('synced')).toBe('In your calendar')
+  expect(calendarSyncLabel('synced', true)).toBe('Removed from your calendar')
+  expect(calendarSyncLabel('failed', true)).toBe('Not removed: still in your calendar')
+  expect(calendarSyncTone('failed')).toBe('warning')
+  expect(calendarSyncTone('pending')).toBe('success')
+  expect(calendarSyncTone('synced')).toBe('success')
   expect(calendarSyncLabel('pending')).toMatch(/retried automatically/)
-  expect(calendarSyncLabel('failed')).toBe('Not updated')
+  expect(calendarSyncLabel('pending', true)).toBe('Removing from your calendar… (retried automatically)')
+  expect(calendarSyncLabel('failed')).toBe('Not in your calendar yet')
   expect(calendarSyncLabel('disabled')).toBeNull()
   expect(calendarSyncLabel(null)).toBeNull()
   expect(calendarSyncNote('synced')).toBeNull()
@@ -182,9 +211,9 @@ test('the calendar state in the details is announced when it changes', async () 
   await user.click(await screen.findByRole('button', { name: /Team sync/ }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Team sync' }))
 
-  const region = (await dialog.findByText('Not updated')).closest('[aria-live]')
+  const region = (await dialog.findByText('Not in your calendar yet')).closest('[aria-live]')
   expect(region).toHaveAttribute('aria-live', 'polite')
   api.state.calendarSync = 'synced'
   await user.click(dialog.getByRole('button', { name: 'Try again' }))
-  expect(await within(region as HTMLElement).findByText('Up to date')).toBeInTheDocument()
+  expect(await within(region as HTMLElement).findByText('In your calendar')).toBeInTheDocument()
 })

@@ -8,6 +8,7 @@ import { peopleLabel, roomNameFor } from '../../lib/rooms'
 import {
   formatDay,
   formatDuration,
+  formatEndTime,
   formatTime,
   formatTimeRange,
   minutesBetween,
@@ -54,12 +55,16 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
   const roomName = roomNameFor(rooms.data, full.data?.room_id ?? booking.room_id)
   const attendees = full.data ? full.data.attendee_count : booking.attendee_count
   const calendarSync = full.data?.calendar_sync
-  const calendarLabel = calendarSyncLabel(calendarSync)
+  const calendarLabel = calendarSyncLabel(calendarSync, status === 'cancelled')
 
   const ended = Date.parse(endAt) <= now
+  const started = Date.parse(startAt) <= now
   const cancellable = booking.is_mine && canCancel(status, endAt, now)
   // Ending exactly at midnight still belongs to the day it started on.
   const endsNextDay = officeDay(endAt) !== officeDay(startAt) && formatTime(endAt) !== '00:00'
+  // How far a booking in progress still runs: "11:30", "midnight tonight", "01:00 the next day".
+  const remainingUntil =
+    formatEndTime(endAt) === 'midnight' ? 'midnight tonight' : `${formatTime(endAt)}${endsNextDay ? ' the next day' : ''}`
 
   return (
     <Dialog title={booking.title} onClose={onClose}>
@@ -78,7 +83,7 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
         {/* Only the owner's own record has it; left out when it was not given. */}
         {typeof attendees === 'number' && <Row label="Attendees">{peopleLabel(attendees)}</Row>}
         <Row label="Status">
-          <StatusBadge status={status} ended={ended} inProgress={Date.parse(startAt) <= now} />
+          <StatusBadge status={status} ended={ended} inProgress={started} />
         </Row>
         {/* An Office Administrator cancelled it on the owner's behalf: the reason they gave. */}
         {full.data?.cancelled_by_office && (
@@ -149,8 +154,12 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
             Cancel this booking?
           </p>
           <p className="mt-1 text-ink-secondary">
-            {formatTimeRange(startAt, endAt)} will become free for others to book. This cannot be
-            undone.
+            {/* Once it has started, only what is left of it is freed. An end at 00:00 reads
+                "midnight tonight": "until 00:00" could look as if it were already over. */}
+            {started
+              ? `The rest of this booking, until ${remainingUntil}, will become free for others to book.`
+              : `${formatTimeRange(startAt, endAt)} will become free for others to book.`}{' '}
+            This cannot be undone.
           </p>
           <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button

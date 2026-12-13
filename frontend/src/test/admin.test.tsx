@@ -1,5 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { expect, test, vi } from 'vitest'
+import type { AuditEntry } from '../api/types'
 import { at, createFakeApi, HUDDLE_ROOM, LAYLA, NOURA, OMAR, TODAY, type FakeApi } from './fakeApi'
 import { renderApp } from './renderApp'
 
@@ -67,6 +68,68 @@ test('an Office Administrator gets the Admin tab next to the employee sections',
   expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument()
   expect(screen.getByRole('tab', { name: 'All bookings' })).toHaveAttribute('aria-selected', 'true')
   expect(document.title).toBe('Admin · Atrium')
+})
+
+test('on a phone the bottom bar shows "Schedule" on one line; the link is still named "Room Schedule"', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 639px)',
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  }))
+  asAdmin()
+  renderApp('/')
+
+  const main = await nav()
+  const links = await within(main).findAllByRole('link')
+  expect(links.map((link) => link.textContent)).toEqual(['Schedule', 'My Bookings', 'Admin'])
+  // The visible word is short; the accessible name stays "Room Schedule".
+  expect(within(main).getByRole('link', { name: 'Room Schedule' })).toHaveAttribute('aria-current', 'page')
+  expect(within(main).queryByRole('link', { name: 'Schedule' })).not.toBeInTheDocument()
+  for (const link of links) expect(link).toHaveClass('whitespace-nowrap')
+  // The page title keeps the full name.
+  expect(document.title).toBe('Room Schedule · Atrium')
+})
+
+test('the admin sections follow the tabs pattern: one Tab stop, labelled panel, arrow keys', async () => {
+  asAdmin()
+  const { user } = renderApp('/admin')
+
+  const tabs = await screen.findAllByRole('tab')
+  expect(tabs.map((tab) => tab.textContent)).toEqual(['All bookings', 'Rooms', 'Utilisation', 'Audit trail'])
+  const [bookings, rooms, , audit] = tabs
+  // Only the selected tab is in the Tab order, and it controls the labelled panel.
+  expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1])
+  const panel = screen.getByRole('tabpanel', { name: 'All bookings' })
+  expect(bookings).toHaveAttribute('aria-controls', panel.id)
+
+  bookings.focus()
+  await user.keyboard('{ArrowRight}')
+  expect(rooms).toHaveFocus()
+  expect(rooms).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByRole('tabpanel', { name: 'Rooms' })).toBeInTheDocument()
+  expect(screen.getByTestId('location')).toHaveTextContent('/admin?view=rooms')
+  expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1, -1])
+
+  await user.keyboard('{End}')
+  expect(audit).toHaveFocus()
+  expect(screen.getByRole('tabpanel', { name: 'Audit trail' })).toBeInTheDocument()
+  await user.keyboard('{ArrowRight}') // wraps to the first
+  expect(bookings).toHaveFocus()
+  await user.keyboard('{ArrowLeft}') // wraps to the last
+  expect(audit).toHaveFocus()
+  await user.keyboard('{Home}')
+  expect(bookings).toHaveFocus()
+  expect(screen.getByRole('tabpanel', { name: 'All bookings' })).toBeInTheDocument()
+
+  // Tab leaves the strip for the panel's content instead of visiting the other tabs.
+  await user.tab()
+  expect(rooms).not.toHaveFocus()
+  expect(screen.getByRole('tabpanel')).toContainElement(document.activeElement as HTMLElement)
 })
 
 // --- All bookings ------------------------------------------------------------------------
@@ -289,6 +352,68 @@ test('the audit trail lists changes, and an empty one says so', async () => {
   expect(screen.getByText('Reason: Pilot office manager')).toBeInTheDocument()
 })
 
+test('each audit entry names what it acted on and shows before and after', async () => {
+  const api = asAdmin()
+  const entry = (id: string, fields: Partial<AuditEntry>): AuditEntry => ({
+    id,
+    created_at: '2026-12-06T08:30:00+03:00',
+    actor_name: 'Noura Admin',
+    action: 'room.update',
+    target_type: 'room',
+    target_id: HUDDLE_ROOM.id,
+    reason: null,
+    detail: {},
+    ...fields,
+  })
+  api.state.audit.push(
+    entry('a1', {
+      detail: {
+        capacity: { from: 4, to: 6 },
+        amenities: { from: ['display'], to: ['display', 'whiteboard'] },
+        description: { from: 'Old text', to: 'New text' },
+      },
+    }),
+    entry('a2', { action: 'room.deactivate', reason: 'Renovation', detail: { upcoming_bookings: 1 } }),
+    entry('a3', {
+      action: 'booking.cancel',
+      target_type: 'booking',
+      target_id: '00000000-0000-4000-8000-000000000999',
+      reason: 'Fire drill',
+      detail: {
+        employee_id: LAYLA.id,
+        room_id: HUDDLE_ROOM.id,
+        start_at: '2026-12-07T07:00:00+00:00',
+        end_at: '2026-12-07T08:00:00+00:00',
+      },
+    }),
+    entry('a4', {
+      actor_name: null,
+      action: 'role.grant',
+      target_type: 'employee',
+      target_id: OMAR.id,
+      detail: { role: { from: 'employee', to: 'admin' }, by: 'scripts/admin_role.py' },
+    }),
+  )
+  renderApp('/admin?view=audit')
+
+  const items = await screen.findAllByRole('listitem')
+  const edited = items.find((item) => item.textContent?.includes('edited a room'))!
+  expect(edited).toHaveTextContent('edited a room: Huddle Room')
+  expect(within(edited).getByRole('list', { name: 'Changes' })).toHaveTextContent(
+    'Capacity: 4 → 6Amenities: Display → Display, WhiteboardDescription changed',
+  )
+  const deactivated = items.find((item) => item.textContent?.includes('deactivated a room'))!
+  expect(deactivated).toHaveTextContent('deactivated a room: Huddle Room')
+  expect(deactivated).toHaveTextContent('1 upcoming booking kept')
+  const cancelled = items.find((item) => item.textContent?.includes('cancelled a booking'))!
+  expect(cancelled).toHaveTextContent('cancelled a booking: Huddle Room, Mon 7 Dec 2026, 10:00 – 11:00')
+  const granted = items.find((item) => item.textContent?.includes('made an office administrator'))!
+  expect(granted).toHaveTextContent('Role: Employee → Office Administrator')
+  expect(granted).not.toHaveTextContent('admin_role')
+  // Never an id.
+  for (const item of items) expect(item.textContent).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/)
+})
+
 // --- What the booker sees ------------------------------------------------------------------
 
 test('the booker sees that the office cancelled their booking, and why', async () => {
@@ -324,4 +449,159 @@ test('signing out forgets every admin list, so the next person never sees them',
   await screen.findByRole('button', { name: /sign in/i })
   expect(queryClient.getQueryCache().findAll({ queryKey: ['admin'] })).toEqual([])
   expect(screen.queryByText('Layla planning')).not.toBeInTheDocument()
+})
+
+// --- Batch 2: quieter booking list, utilisation on phones ----------------------------------
+
+test('the booking list marks only exceptions, and Cancel is a neutral action that opens the red confirm', async () => {
+  const api = asAdmin()
+  api.addBooking({ title: 'Morning standup', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '08:30'), mine: false })
+  api.addBooking({ title: 'Dropped review', start_at: at(TODAY, '15:00'), end_at: at(TODAY, '16:00'), status: 'cancelled' })
+  const { user } = renderApp('/admin')
+  const panel = await screen.findByRole('region', { name: 'All bookings' })
+  await within(panel).findAllByRole('listitem')
+  const row = (title: string) => within(panel).getByText(title, { selector: 'p' }).closest('li')!
+
+  // Confirmed is the normal state: no badge. Ended and Cancelled keep theirs.
+  expect(within(panel).getByRole('list')).not.toHaveTextContent('Confirmed')
+  expect(within(row('Morning standup')).getByText('Ended')).toBeInTheDocument()
+  expect(within(row('Dropped review')).getByText('Cancelled')).toBeInTheDocument()
+  expect(row('Layla planning')).not.toHaveTextContent(/Ended|Cancelled/)
+
+  // Cancel: outlined and neutral, named for its booking; none on ended or cancelled rows.
+  const cancel = within(row('Layla planning')).getByRole('button', { name: 'Cancel Layla planning' })
+  expect(cancel).toHaveClass('border-line-strong', 'text-ink')
+  expect(cancel.className).not.toMatch(/danger/)
+  expect(within(row('Morning standup')).queryByRole('button')).not.toBeInTheDocument()
+  expect(within(row('Dropped review')).queryByRole('button')).not.toBeInTheDocument()
+
+  // The confirmation stays explicitly destructive.
+  await user.click(cancel)
+  const dialog = await screen.findByRole('dialog', { name: 'Cancel on the employee’s behalf' })
+  expect(within(dialog).getByRole('button', { name: 'Cancel booking' })).toHaveClass('bg-danger')
+})
+
+test('on a phone, utilisation is one card per room with the figures written out', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 639px)',
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  }))
+  const api = asAdmin()
+  api.state.utilisation = [
+    {
+      room_id: HUDDLE_ROOM.id,
+      room_name: 'Huddle Room',
+      is_active: true,
+      capacity: 4,
+      bookings: 3,
+      booked_minutes: 180,
+      open_minutes: 600,
+      utilisation: 0.3,
+      average_attendees: 3,
+    },
+    {
+      room_id: 'x',
+      room_name: 'Store',
+      is_active: false,
+      capacity: 2,
+      bookings: 0,
+      booked_minutes: 0,
+      open_minutes: 0,
+      utilisation: null,
+      average_attendees: null,
+    },
+  ]
+  renderApp('/admin?view=utilisation')
+
+  const cards = await screen.findByRole('list', { name: 'Utilisation by room' })
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  const huddle = within(cards).getByRole('listitem', { name: 'Huddle Room' })
+  // The share in words, not only as the bar's length or colour.
+  expect(huddle).toHaveTextContent('30% of open time booked')
+  const figures = (card: HTMLElement) =>
+    Object.fromEntries(within(card).getAllByRole('term').map((term) => [term.textContent, term.nextElementSibling?.textContent]))
+  expect(figures(huddle)).toEqual({ Booked: '3 h of 10 h', Bookings: '3', 'Avg. attendees': '3.0' })
+  const bar = huddle.querySelector('[aria-hidden="true"] > span') as HTMLElement
+  expect(bar.style.width).toBe('30%')
+
+  const store = within(cards).getByRole('listitem', { name: 'Store' })
+  expect(store).toHaveTextContent('(inactive)')
+  expect(store).toHaveTextContent('No open time')
+  expect(figures(store)).toEqual({ Booked: '0 h of 0 h', Bookings: '0', 'Avg. attendees': '—' })
+})
+
+// --- Regressions found in browser QA -------------------------------------------------------
+
+test('the selected tab is brought back into view when the strip narrows (a scrollbar appearing at 320px)', async () => {
+  // Found at 320px: "Audit trail" was scrolled into view, then the page scrollbar appeared,
+  // the strip lost 15px and the tab was left cut off. jsdom has no layout: sizes are stubbed.
+  const observed: { callback: ResizeObserverCallback; targets: Element[] }[] = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      targets: Element[] = []
+      constructor(callback: ResizeObserverCallback) {
+        observed.push({ callback, targets: this.targets })
+      }
+      observe(target: Element) {
+        this.targets.push(target)
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  asAdmin()
+  renderApp('/admin?view=audit')
+  const strip = await screen.findByRole('tablist', { name: 'Admin sections' })
+  const audit = screen.getByRole('tab', { name: 'Audit trail' })
+  let scrollLeft = 0
+  Object.defineProperty(strip, 'scrollLeft', { get: () => scrollLeft, set: (value: number) => (scrollLeft = value) })
+  const box = { left: 16, right: 304 } // the strip
+  vi.spyOn(strip, 'getBoundingClientRect').mockImplementation(() => ({ ...box }) as DOMRect)
+  // The tab sits at 220-304 inside the strip's content, moved left by the strip's scroll.
+  vi.spyOn(audit, 'getBoundingClientRect').mockImplementation(() => ({ left: 220 - scrollLeft, right: 304 - scrollLeft }) as DOMRect)
+
+  const resize = () => act(() => observed.forEach(({ callback, targets }) => targets.includes(strip) && callback([], {} as ResizeObserver)))
+  resize() // the tab fits: nothing moves
+  expect(scrollLeft).toBe(0)
+  box.right = 289 // the page scrollbar appears: 15px narrower
+  resize()
+  expect(scrollLeft).toBe(15)
+  expect(audit.getBoundingClientRect().right).toBeLessThanOrEqual(box.right)
+  // The tabs themselves are watched too, for a tab that widens when the web font arrives.
+  expect(observed.some(({ targets }) => targets.includes(audit))).toBe(true)
+})
+
+test('utilisation asks nothing while a date is missing, and asks again once both are set', async () => {
+  const api = asAdmin()
+  renderApp('/admin?view=utilisation')
+  const from = await screen.findByLabelText('From')
+  const to = screen.getByLabelText('To')
+  const requests = () => api.calls.filter((call) => call.path === '/admin/utilisation').map((call) => call.query)
+  await waitFor(() => expect(requests()).toEqual(['?from=2026-11-30&to=2026-12-06']))
+
+  fireEvent.change(from, { target: { value: '' } })
+  expect(await screen.findByText('Choose both dates.')).toBeInTheDocument()
+  fireEvent.change(from, { target: { value: '2026-11-02' } })
+  await waitFor(() => expect(requests()).toEqual(['?from=2026-11-30&to=2026-12-06', '?from=2026-11-02&to=2026-12-06']))
+
+  fireEvent.change(to, { target: { value: '' } })
+  expect(await screen.findByText('Choose both dates.')).toBeInTheDocument()
+  fireEvent.change(to, { target: { value: '2026-11-08' } })
+  await waitFor(() => expect(requests()).toHaveLength(3))
+  expect(requests()[2]).toBe('?from=2026-11-02&to=2026-11-08')
+
+  // Never a request missing either date: those are what the server refused with 422.
+  fireEvent.change(from, { target: { value: '' } })
+  fireEvent.change(to, { target: { value: '' } })
+  expect(await screen.findByText('Choose both dates.')).toBeInTheDocument()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(requests()).toHaveLength(3)
+  expect(requests().every((query) => /from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}$/.test(query))).toBe(true)
 })

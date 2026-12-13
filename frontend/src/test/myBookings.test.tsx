@@ -229,6 +229,41 @@ test('a booking tomorrow is grouped under its date, marked "Tomorrow"', async ()
   expect(within(tomorrow).getByRole('button', { name: /Kick-off/ })).toHaveTextContent('10:00 – 11:00')
 })
 
+test('cancelling a booking that has started says only the rest of it becomes free', async () => {
+  // It is 09:00: the booking began at 08:30.
+  const api = createFakeApi()
+  api.addBooking({ title: 'Morning review', start_at: at(TODAY, '08:30'), end_at: at(TODAY, '10:00') })
+  const { user } = renderApp('/bookings')
+  await user.click(await screen.findByRole('button', { name: /Morning review/ }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Morning review' }))
+
+  await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+  const confirm = within(dialog.getByRole('group', { name: 'Cancel this booking?' }))
+  expect(
+    confirm.getByText('The rest of this booking, until 10:00, will become free for others to book. This cannot be undone.'),
+  ).toBeInTheDocument()
+  expect(confirm.queryByText(/08:30 – 10:00 will become free/)).not.toBeInTheDocument()
+})
+
+test('cancelling a booking in progress that ends at midnight says it frees the time until midnight tonight', async () => {
+  // It is 09:00: the booking runs from 08:00 to the end of the day.
+  const api = createFakeApi()
+  api.addBooking({ title: 'All-day offsite', start_at: at(TODAY, '08:00'), end_at: at('2026-12-07', '00:00') })
+  const { user } = renderApp('/bookings')
+  await user.click(await screen.findByRole('button', { name: /All-day offsite/ }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'All-day offsite' }))
+
+  await user.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+  const confirm = within(dialog.getByRole('group', { name: 'Cancel this booking?' }))
+  expect(
+    confirm.getByText(
+      'The rest of this booking, until midnight tonight, will become free for others to book. This cannot be undone.',
+    ),
+  ).toBeInTheDocument()
+  // Neither "00:00" (reads as already over) nor "the next day" (it is the same day's close).
+  expect(confirm.queryByText(/00:00|next day/)).not.toBeInTheDocument()
+})
+
 test('cancelling is a separate, labelled confirmation step, and the result can be dismissed', async () => {
   const api = createFakeApi()
   withHistory(api)
