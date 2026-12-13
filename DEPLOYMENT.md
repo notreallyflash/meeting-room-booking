@@ -33,11 +33,12 @@ least the server's major version: section 6.
 **Status (2026-12-13).** Neon `production` was migrated from 0004 to 0012 on
 2026-12-12 by the owner, with the reviewed helper (section 5), and the helper's `verify`
 passed. PR #1 was merged and `3a78688` deployed to Render on 2026-12-12 (section 9,
-steps 9 and 10). Production now runs `6a13f73` (deployed 2026-12-13; it adds only CI
-configuration). On 2026-12-13 the post-deploy smoke tests passed (step 11),
-registration was confirmed off, and the owner confirmed Auto-Deploy off (step 7).
-Brevo is verified locally and configured on Render, but production delivery is not
-yet tested (section 7), so registration stays off. Every step marked **VERIFY** must be
+steps 9 and 10). Production now runs `42fc1e7`, the merge of PR #3 (frontend and docs only;
+no migration), deployed by hand on 2026-12-13 and checked (section 9, step 11). The first
+Office Administrator was provisioned (step 12), the three new rooms were created through
+Admin, and production Brevo delivery was verified with registration enabled only for a
+controlled test (step 13). Registration is off again (`{"enabled":false}`), and Google
+Calendar sync is off. Every step marked **VERIFY** must be
 checked on the real services before the supervisor is given the address.
 
 The Render service is at **`https://meeting-room-booking-zzjb.onrender.com`**. Render
@@ -591,8 +592,12 @@ the Brevo API, then registration, password setup and sign-in on an isolated test
 database, with the used link refused; that test's API key was then revoked.
 Owner-reported: a separate production key was created, Render's outbound IP ranges
 were authorised in Brevo, and the Brevo settings were saved and deployed to Render.
-**Not yet tested:** delivery through the deployed Render service with a real
-production registration. Registration stays off until that decision
+**Tested in production (2026-12-13, owner-reported):** with `REGISTRATION_ENABLED=true`
+set only for a controlled test, a real registration email was delivered through the
+deployed Render service, and the owner's account was registered, its password set and
+signed in. Registration was then set back to `false` (`{"enabled":false}` observed).
+Reusing the link was not separately tested in production (it was refused in the local
+test). Registration stays off by default until the onboarding policy is decided
 (`docs/ATRIUM_MASTER_ROADMAP.md`, D15).
 
 **What the app sends.** One `POST https://api.brevo.com/v3/smtp/email` per email,
@@ -773,7 +778,9 @@ is run by the owner, in this order, and none may be skipped.
     * The `GOOGLE_*` settings stay unset (section 11).
     * `CLIENT_IP_HEADER` stays unset until section 3 is verified; never set
       `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`.
-11. **Done: smoke tests** (2026-12-13, against `6a13f73`). A green health check proves
+11. **Done: smoke tests** (2026-12-13, against `6a13f73`; for `42fc1e7` on 2026-12-13: health,
+    database and registration-off observed, employee and administrator checks owner-reported,
+    no booking created). A green health check proves
     nothing about the schema (see "Health checks are not schema checks" below).
     * Observed by a tool (GET only): the two health checks and
       `GET /api/v1/auth/registration` (`{"enabled":false}`) passed.
@@ -814,15 +821,20 @@ is run by the owner, in this order, and none may be skipped.
     | `connection is insecure (try using 'sslmode=require')` | `ssl=verify-full` did not reach the driver (section 4). The start-up `Database TLS:` line shows what it received. |
 
     Fix the setting; never weaken `ssl=verify-full`.
-12. **Provision the first Office Administrator** (section 12, P0 to P5): an existing
+12. **Done 2026-12-13: first Office Administrator** (Faheem Hashim, owner-reported; the
+    `role.grant` audit row verified; then Meeting Room 10, Workspace 6 and Focus Room 4
+    created through Admin, three `room.create` rows verified, Classroom unchanged).
+    Procedure (section 12, P0 to P5): an existing
     employee, chosen by the owner, promoted with the audited SQL. Then sign in as them,
-    open Admin, and check that the rooms, bookings, utilisation, policies and audit views
+    open Admin, and check that the rooms, bookings, utilisation and audit views
     load, and that the audit view shows exactly one entry: "Owner (operator tool)", role
     granted. Do not create or edit anything just to test it: every admin action is audited
     permanently. If no account is suitable, stop (section 12): the site works without an
     administrator.
-13. **Verify Brevo delivery** (section 7). Only then, with approval, set
-    `REGISTRATION_ENABLED=true` and test a registration end to end.
+13. **Done 2026-12-13: Brevo delivery verified** (section 7) in a controlled window with
+    `REGISTRATION_ENABLED=true`, then set back to `false`. Procedure: verify Brevo
+    delivery (section 7); only then, with approval, set `REGISTRATION_ENABLED=true` and
+    test a registration end to end.
 
 Afterwards, optionally:
 * enable `CLIENT_IP_HEADER` as in section 3;
@@ -1061,8 +1073,8 @@ ORDER BY created_at;
 
 **P5. Verify in the application.** The role is read on every request, so the person only
 reloads the page; no new sign-in is needed. The **Admin** tab appears and
-`GET /api/v1/me` returns `"role": "admin"`. Rooms, Bookings, Utilisation, Policies and
-Audit load; Audit shows the grant from P3. Do not create or edit anything just to test it.
+`GET /api/v1/auth/me` returns `"role": "admin"`. All bookings, Rooms, Utilisation and
+Audit trail load (policies are API-only: `GET /api/v1/admin/policies`); Audit shows the grant from P3. Do not create or edit anything just to test it.
 Another employee still sees the notice on `/admin`, and the Admin API answers 403.
 
 **If P3 is interrupted or fails:**

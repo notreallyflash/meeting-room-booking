@@ -3,7 +3,8 @@
 **Status of this document:** the authoritative reference for Atrium's product scope,
 decisions, current state and remaining work. Established 2026-12-12; reconciled on
 2026-12-13 with the owner's status updates and the historical project context
-(section 17). It supersedes the working summaries of earlier cycles; it does not
+(section 17); updated 2026-12-13 for the production release of `42fc1e7` and the initial
+production setup (sections 9, 12.2 and 15.2). It supersedes the working summaries of earlier cycles; it does not
 replace the detailed records it cites, which stay the place for procedures and
 evidence (section 12.4).
 
@@ -88,7 +89,7 @@ Its Part B slices were:
 | 1 | Multi-room data foundation: `rooms`, `room_id`, `attendee_count`, room-scoped overlap constraint | Implemented (0005 to 0008) |
 | 2 | Roles, admin room management, admin audit log, booking inspector | Implemented except the inspector drawer (0012) |
 | 3 | Multi-day calendar API and views, V2 booking modal, private-meeting masking, cold-start state | Views, modal and cold-start state implemented on the per-day `/availability` endpoint; calendar API and privacy not built |
-| 4 | Smart Room Finder, Book Now, Quick Extend | Not built; Room Finder redesigned as "Find a Room" (section 5.1) |
+| 4 | Smart Room Finder, Book Now, Quick Extend | Not built; Room Finder redesigned as "Find a Room" (section 4.3), then **cancelled** on 2026-12-13 |
 | 5 | Google Calendar sync | Implemented in a simpler design, G1.5 (section 7) |
 | 6 | Basic room analytics | Partly implemented as utilisation (section 6) |
 | — | Live room kiosk | Deferred |
@@ -149,7 +150,11 @@ Decisions are listed with their date and source. Anything not listed here or in 
 | B7 | **Editing or rescheduling a booking is not part of the current V2 deliverables.** Moving a booking to another room and editing its title, attendee count or privacy were deferred (V2_SPEC B.1, B.7). Quick Extend (end time only) was planned for Slice 4 and never built. In V2 the path stays cancel and rebook. **Accepted 2026-12-13 as a future product enhancement for planning and design** (workstream H, section 11.1); **not approved for implementation and no delivery date** (D3). The recorded rules for a future room move (one endpoint, lock order, capacity check, calendar revision) are in V2_SPEC B.1 "Changing a booking" and are inputs to that design | V2_SPEC B.1, B.7; UX audit P9; owner decision 2026-12-13 |
 | B8 | Other employees see a booking's title, time and booker's name; never the booker's email or the description | README "Availability" |
 
-### 4.3 Find a Room (Room Discovery), approved 2026-12-12
+### 4.3 Find a Room (Room Discovery), approved 2026-12-12; **cancelled 2026-12-13**
+
+**Cancelled by the owner on 2026-12-13:** production has only four rooms, so a finder adds
+little over the Day view. It is not part of V2 and not a release blocker. The decisions
+below are kept as a record only; reviving them needs a new owner decision.
 
 Recorded in `docs/ux/ROOM_DISCOVERY.md` on branch `ux/step0-baseline`
 (`C:\Users\HP\atrium-ux`, **uncommitted**), with the full proposal in
@@ -225,11 +230,11 @@ suite has not been run locally at this checkpoint; frontend evidence is CI only.
 | Feature | Status | Evidence | Acceptance criteria | Remaining work | Depends on |
 |---|---|---|---|---|---|
 | Sign in / sign out | Implemented | Code; Local tests (CI); Production: sign-in and sign-out smoke tests passed 2026-12-13 (DEPLOYMENT §9 step 11) | Generic error for wrong email or password; session cookie HttpOnly, Secure, SameSite=Lax; nothing in browser storage | — | — |
-| Self-registration with email verification | Implemented, **off in production** | Code; Local tests (CI); Mocked integration (Brevo, SMTP); owner-reported local end-to-end registration through Gmail SMTP on `atrium_v2_registration`; **External verification, local (2026-12-13):** real Brevo API delivery, then registration, password setup and sign-in on an isolated test database, and the used link refused on reuse (owner-reported browser results; database state checked read-only) | No account until the emailed link is used; same answer for new and existing addresses; domain allowlist enforced; completion does not sign in; never creates an admin | Production delivery through Render not yet tested; a real production registration needs `REGISTRATION_ENABLED=true` (D15) | Roadmap phase 1, step 5; D15 |
+| Self-registration with email verification | Implemented, **off in production** | Code; Local tests (CI); Mocked integration (Brevo, SMTP); owner-reported local end-to-end registration through Gmail SMTP on `atrium_v2_registration`; **External verification, local (2026-12-13):** real Brevo API delivery, then registration, password setup and sign-in on an isolated test database, and the used link refused on reuse (owner-reported browser results; database state checked read-only) | No account until the emailed link is used; same answer for new and existing addresses; domain allowlist enforced; completion does not sign in; never creates an admin | **Production, 2026-12-13 (owner-reported):** with registration enabled temporarily for a controlled test, a real Brevo email was delivered through Render, and the owner's real account was registered, its password set and signed in; registration was then disabled again (`{"enabled":false}`). Single-use replay of the link was **not** separately verified in production (verified locally only). Registration stays off by default until the onboarding policy is decided (D15) | D15 |
 | Password reset | **Decision required** | Code: none ("Ask your administrator"); no admin tool exists either | — | Decide a procedure (section 13, D6) | — |
 | Room Schedule, Day view | Implemented | Code; Local tests (CI) | All active rooms; free and booked slots; own bookings marked "Yours"; current-time marker; closed and past days handled | Scaling to many rooms is in UX Batch 2 (unmerged) | — |
 | Room Schedule, Week view | Implemented | Code; Local tests (CI) | One room, Sunday to Saturday; previous/next week; booking from any day | None for scope; phones use Day view by design | — |
-| Find a Room (date, time, capacity, amenities) | **Pending** (design approved, section 4.3) | None in code: no finder page and no finder endpoint | F1 to F9; results advisory; booking re-checked by the server | Phase 1 frontend, evaluation, then Phase 2 backend | Roadmap phase 3 (UX integration) |
+| Find a Room (date, time, capacity, amenities) | **Cancelled** 2026-12-13 (section 4.3) | None in code: no finder page and no finder endpoint | — | None: not part of V2 | — |
 | Room information (capacity, amenities, description) | Implemented | Code; Local tests (CI) | Popover and room picker show capacity ("Capacity not listed" when unknown) and amenity labels | Real room data provisioned locally; production pending (section 6.3) | — |
 | Booking creation and validation | Implemented | Code; Local tests (CI); hardened in `fb26e15` | Title 1–200, description ≤ 2000, attendees ≤ capacity; only free, future, on-grid times offered; 409 clears the time and refreshes; no double submit; cannot be dismissed while saving | Real-browser check of the forced-close case (accepted limitation) | — |
 | Booking details | Implemented | Code; Local tests (CI) | Date, time, duration, room, booker, status, cancellation by office with reason; attendees, description and calendar state only for the owner | — | — |
@@ -286,7 +291,7 @@ suite has not been run locally at this checkpoint; frontend evidence is CI only.
 | Environment | Rooms present | Status |
 |---|---|---|
 | Local `atrium_v2_registration` (read-only QA, 2026-12-13) | All four, active: Classroom (capacity 20; description intentionally empty), Meeting Room (10), Workspace (6), Focus Room (4) | **Provisioned locally** through Admin → Rooms: three `room.create` and two `room.update` audit rows; Meeting Room, Workspace and Focus Room match R3–R5. Local only; not production evidence |
-| Production Neon | Classroom only: 0006 created the HQ room and 0010 named it; any other room would have to have been added through Admin since, and none is recorded | Owner decision needed on whether and when to add the same three rooms through Admin (D2) |
+| Production Neon (2026-12-13) | All four, active: Classroom (existing; capacity unset, left unchanged), Meeting Room (10), Workspace (6), Focus Room (4); no descriptions or amenities added | **Provisioned** through Admin → Rooms by the first Office Administrator: three `room.create` audit rows verified; all four rooms shown in the production Day schedule (owner-reported). Classroom's real details remain D1 |
 
 The three rooms must not be recorded as provisioned in any environment until a read-only
 check of that environment shows them.
@@ -314,7 +319,7 @@ exists:
 | F2, events deleted by hand | Every minute up to 5 upcoming synced events not checked within `GOOGLE_CALENDAR_CHECK_MINUTES` (60). Deleted: restored under the same id **only** with `GOOGLE_CALENDAR_RESTORE_DELETED=true` (default false), otherwise `failed` and health `degraded` | Code; Mocked integration only |
 | F3, uncertain create (0011) | After a create with an unknown outcome, a later cancellation's delete is re-checked about 2 min later and at the end of `GOOGLE_CALENDAR_VERIFY_MINUTES` (15). A heuristic, not a guarantee | Code; Mocked integration only |
 | Monitoring | `/api/v1/health` adds `calendar_sync: off \| ok \| degraded`; a counts-only log line every 5 min; local-only `calendar_sync_status.py` (read-only) and `calendar_sync_retry.py` (dry run by default) that refuse non-local databases | Code; Local tests |
-| User-visible status | Owner-only "Google Calendar" row in booking details ("Up to date", "Updating… (retried automatically)", "Not updated") with **Try again**; notes on the booking and cancellation confirmations; markers in My Bookings; polling every 10 s only while something is pending; nothing shown while sync is off | Code; Local tests (CI) |
+| User-visible status | Owner-only "Google Calendar" row in booking details ("In your calendar", "Updating… (retried automatically)", "Not in your calendar yet"; for a cancelled booking "Removed from your calendar", "Removing from your calendar…", "Not removed: still in your calendar") with **Try again**; a failure is shown as an amber notice that stays until dismissed (`af7c666`); notes on the booking and cancellation confirmations; markers in My Bookings; polling every 10 s only while something is pending; nothing shown while sync is off | Code; Local tests (CI) |
 | Production | **Off** (all three `GOOGLE_*` unset) | Production configuration per DEPLOYMENT §9 step 10 and §11; not observed by a tool |
 
 ### 7.2 Status summary
@@ -357,15 +362,18 @@ timestamps accepted as UTC.
 | Neon branches: `production`; `backup-before-0012` (at 0004, never written); `rehearsal-0012` (0004 → 0012 rehearsed, PASS). `backup-at-migration` was **not** created | Recorded | DEPLOYMENT §5 |
 | PR #1 (release) merged into `deploy/render-neon-brevo` | Done 2026-12-12 13:47 UTC (merge `3a78688`) | GitHub |
 | Render deploy of `3a78688` | GitHub deployment record: success, 2026-12-12 13:55 UTC | Production (deploy record only) |
-| Render deploy of `6a13f73` (PR #2 merge; CI configuration only, same application) | GitHub deployment record: success, 2026-12-13 08:28 UTC; **this is what production runs**; how it was started not recorded (owner to confirm) | Production (deploy record only) |
+| Render deploy of `6a13f73` (PR #2 merge; CI configuration only, same application) | GitHub deployment record: success, 2026-12-13 08:28 UTC; production ran it until `42fc1e7` (below); how it was started not recorded (owner to confirm) | Production (deploy record only) |
 | Post-deploy smoke tests (DEPLOYMENT §9 step 11) | **Done** 2026-12-13 against `6a13f73`. Health and registration GETs: 200 `ok`, `ok`/`ok`/`off`, `{"enabled":false}`. Record sheet, 12 of 12 PASS: sign-in; Day view today and next day (Classroom only, "Capacity not listed"); one booking created (201), listed, details (`calendar_sync` `disabled`), cancelled; `/admin` notice with no Admin API request; Admin API 403 "Office Administrators only"; sign-out. Leaves one cancelled "Smoke test" booking (Classroom, 2026-12-14 08:00–08:30). Not proven: overlap prevention and concurrency (CI only), `calendar_sync` writes and 0011, `admin_audit` | Production (GETs observed by a tool; record-sheet checks run and observed by a scripted browser after the owner signed in; account identity owner-reported, role observed) |
 | PR #2, permanent CI, merged | Done 2026-12-12 16:28 UTC (`6a13f73`); runs passed on PostgreSQL 16 and 18.7 | Local tests (CI) |
+| PR #3 (UX Batches 1–2, UX audit fixes F02/F03/F04, docs), merged | Done 2026-12-13 18:36 UTC with a normal merge commit, `42fc1e7` (parents `6a13f73`, `af7c666`). Frontend and docs only: no backend, migration, dependency, `render.yaml` or environment change. Post-merge CI run `49147834964`: frontend, backend PostgreSQL 16 and 18.7 passed | GitHub; Local tests (CI) |
+| Render deploy of `42fc1e7` | **Done** 2026-12-13, manual deploy (owner-reported); **this is what production runs**. Schema unchanged (0012) | Owner-reported |
+| Post-deploy checks of `42fc1e7` | **Done** 2026-12-13. Observed by a tool: `/api/v1/health/live` 200 `{"status":"ok"}`; `/api/v1/health` 200 `{"status":"ok","database":"ok","calendar_sync":"off"}`; `/api/v1/auth/registration` 200 `{"enabled":false}`; the served bundle `index-DDl2JsaF.js` matches the local build of `af7c666`. Owner-reported: employee sign-in, Day schedule, My Bookings and sign-out; Admin and the audit trail. No booking created | Production |
 | Branch protection / required checks on `deploy/render-neon-brevo` | Not available on the current GitHub plan (API answers 403) | GitHub |
 | PostgreSQL versions | CI 16.16 and 18.7; local native 18.7 (`atrium_v2_registration`); `docker-compose.yml` still `postgres:16-alpine` | Code; CI |
 | Manual deployment procedure, migration-before-deploy, Save-only environment edits | Documented | DEPLOYMENT §5, §9 |
 | Auto-Deploy off on the live service | **Off**: owner-verified in the Render dashboard, 2026-12-13 (not tool-verified); checked again before every future merge | Owner-reported; DEPLOYMENT §9 step 7 |
-| First Office Administrator in production (P0–P5) | **Not recorded** | DEPLOYMENT §12 |
-| Brevo delivery for the current release | **Partial.** Local, 2026-12-13: real Brevo API delivery and the full registration flow verified (External verification); the test API key was then revoked. Production: a separate key created, Render's outbound IP ranges authorised in Brevo, and the Brevo settings saved and deployed to Render (owner-reported). **Production delivery through Render not yet tested**; registration stays off (D15) | Owner-reported; External verification (local); DEPLOYMENT §7 |
+| First Office Administrator in production (P0–P5) | **Done** 2026-12-13: Faheem Hashim, promoted with the reviewed P0–P5 SQL; the permanent `role.grant` audit row verified | Owner-reported; DEPLOYMENT §12 |
+| Brevo delivery for the current release | **Verified in production** 2026-12-13 (owner-reported): registration enabled temporarily for a controlled test, a real registration email delivered through Render and Brevo, the owner's account registered, password set and signed in; registration then disabled again (`{"enabled":false}` observed). Single-use replay **not** separately verified in production (verified locally). Local test key revoked earlier | Owner-reported; External verification (local); DEPLOYMENT §7 |
 | Client IP header checks | Not verified | DEPLOYMENT §3 |
 | Browser QA on real devices | Not done (only Chromium screenshots of the UX branch) | — |
 | Render Free cold starts | Accepted limitation (section 1); the full fix, separate static hosting, is Deferred (section 11) | Production |
@@ -397,9 +405,17 @@ timestamps accepted as UTC.
   across re-checks, focus after a dialog whose opener is gone, Week-view booking, opening
   position, Today with reduced motion, overnight bookings, phone agenda.
 
-### 10.2 Implemented but **not merged**: UX Step 0 audit and Batches 1–2
+### 10.2 UX Step 0 audit and Batches 1–2: **merged** (PR #3, 2026-12-13)
 
-On `ux/step0-baseline` in `C:\Users\HP\atrium-ux`, **uncommitted**, based on `15c8d3c`
+Integrated onto `feat/atrium-hardening` as `88ce418` (on a branch from `6a13f73`, keeping every
+`fb26e15` safety behaviour), merged in PR #3 and deployed in `42fc1e7`. The record below is
+historical: the "State" column read "Unmerged" until then. A later UX audit (Phase 1,
+2026-12-13; report outside Git at `C:\Users\HP\atrium-ux-audit\2026-12-13-phase1\`) led to
+`af7c666` (F02 audit-trail clarity, F03/F04 calendar-failure feedback), also in `42fc1e7`. Its
+F01 (office cancellations are silent) is a product decision and F05–F13 and the P3 items are
+deferred; none is part of this milestone.
+
+Originally on `ux/step0-baseline` in `C:\Users\HP\atrium-ux`, **uncommitted**, based on `15c8d3c`
 (before `fb26e15`). Evidence: local Vitest (369 tests at the end of Batch 2), type check,
 lint and build; Playwright screenshots and checks in Chromium, against the fake API.
 Reports and diffs: `C:\Users\HP\atrium-ux-baseline\2026-12-12-*`.
@@ -415,7 +431,7 @@ Reports and diffs: `C:\Users\HP\atrium-ux-baseline\2026-12-12-*`.
 | I7 Cancelling a started booking says the whole time frees up | Low | "The rest of this booking, until 11:30 / midnight tonight…" | Unmerged |
 | I8 Destructive styling dominates admin list | Low | B2-3: neutral Cancel button; "Confirmed" badge removed | Unmerged |
 
-Integration risk: these changes predate `fb26e15` and touch some of the same files
+Integration risk (resolved in `88ce418`): these changes predated `fb26e15` and touch some of the same files
 (`NewBookingDialog.tsx`, `SchedulePage.tsx`). They must be rebased onto the current
 `deploy/render-neon-brevo`, keeping every `fb26e15` safety behaviour, and pass CI before
 merging.
@@ -543,17 +559,17 @@ lost):
 * Where change history is stored and who can see it.
 * The acceptance criteria and the tests that prove them.
 
-## 12. Current verified status (2026-12-12)
+## 12. Current verified status (2026-12-13)
 
 ### 12.1 Repository
 
 | Item | Value | Evidence |
 |---|---|---|
-| Deployed branch | `deploy/render-neon-brevo` at `6a13f73` (= `fb26e15` code + CI workflow) | GitHub API |
+| Deployed branch | `deploy/render-neon-brevo` at `42fc1e7` (merge of PR #3) | GitHub API |
 | Protected demo worktree | `C:\Users\HP\atrium-g15`, `feat/g15-calendar-sync` at `fb26e15`; runs the local supervisor demo; never modified | git |
-| Development worktree | `C:\Users\HP\atrium-g15-next`, `feat/atrium-hardening` from `6a13f73` (created 2026-12-13). All new work happens here | git |
+| Development worktree | `C:\Users\HP\atrium-g15-next`, `feat/atrium-hardening` from `6a13f73` (created 2026-12-13), merged in PR #3. All new work happens here | git |
 | Migration head | `0012` | Code |
-| Latest CI | run `48997730610` on `6a13f73`: success (backend 1533 on PG 16.16 and 18.7; frontend 401; tsc, ESLint, build) | GitHub Actions |
+| Latest CI | run `49147834964` on `42fc1e7`: success (backend on PostgreSQL 16 and 18.7; frontend). Locally on `af7c666`: frontend 423 tests, tsc, ESLint, build | GitHub Actions; Local tests |
 | Other worktrees | `atrium-ux` (`ux/step0-baseline` at `15c8d3c`, uncommitted UX work; checked read-only 2026-12-13: identical to the snapshot `atrium-ux-baseline\2026-12-12-batch2\full-uncommitted.diff`, 16 modified files and 2 new test files); `atrium-release-fixes` (`42ffdbb`, same tree as `fb26e15`); `atrium-ci-permanent`, `atrium-ci-admin-sql` (CI branches, merged / superseded); `meeting-room-booking` (`feat/v2-multi-room-calendar` at `d30a775`, with uncommitted older Neon tooling) | git worktree list |
 
 ### 12.2 Production
@@ -561,11 +577,11 @@ lost):
 | Item | Status |
 |---|---|
 | Neon `production` | 0012, verified by the owner's helper on 2026-12-12 |
-| Render | `6a13f73` deployed 2026-12-13 (deployment record; same application as `3a78688`); all smoke tests passed 2026-12-13; Auto-Deploy off (owner-verified) |
-| Registration | Off (`REGISTRATION_ENABLED=false`; observed 2026-12-13). Brevo configured and deployed (owner-reported); production delivery not yet tested (D15) |
-| Google Calendar sync | Off |
-| First Office Administrator | Not recorded |
-| Rooms | Classroom only, capacity unknown, as created by 0006/0010; no room addition recorded since |
+| Render | `42fc1e7` deployed manually 2026-12-13 (owner-reported); health, database and registration checks observed; employee and administrator checks passed (owner-reported); Auto-Deploy off (owner-verified) |
+| Registration | Off (`REGISTRATION_ENABLED=false`; observed 2026-12-13), by decision until the onboarding policy is set (D15). Production Brevo delivery and a real registration verified 2026-12-13 in a controlled window (owner-reported) |
+| Google Calendar sync | Off; no production Google credentials configured. Go-live is a separate future decision (phase 5) |
+| First Office Administrator | Faheem Hashim, provisioned 2026-12-13 with P0–P5; `role.grant` audit row verified (owner-reported) |
+| Rooms | Four active: Classroom (capacity unset, unchanged), Meeting Room 10, Workspace 6, Focus Room 4; three `room.create` audit rows verified; no descriptions or amenities (owner-reported) |
 
 ### 12.3 Local checkpoint (latest local session report, 2026-12-12)
 
@@ -578,7 +594,7 @@ observe them directly.
 | Account | One account, registered through the app (registration enabled locally with Gmail SMTP); active; **role `admin`** |
 | Local admin promotion | **PASS.** Exactly one `role.grant` audit row, written in the same transaction as the role change; sessions, password, email and other account details preserved. `scripts/admin_role.py` refuses port 5432 by design, so a one-off scratchpad script followed the same audited transaction pattern; the repository tool did not perform it |
 | Rooms | Updated by read-only QA, 2026-12-13: all four rooms configured in the **local** database and active: Classroom 20 (description intentionally empty), Meeting Room 10, Workspace 6, Focus Room 4 |
-| Meeting Room, Workspace, Focus Room | **Created locally** through Admin → Rooms on 2026-12-13 (three `room.create` audit rows; a `room.update` removed Meeting Room's whiteboard to match R3, and another set Classroom's capacity and amenities). Production provisioning remains pending (section 6.3, D2) |
+| Meeting Room, Workspace, Focus Room | **Created locally** through Admin → Rooms on 2026-12-13 (three `room.create` audit rows; a `room.update` removed Meeting Room's whiteboard to match R3, and another set Classroom's capacity and amenities). Production provisioning done 2026-12-13 (section 6.3, D2) |
 | Test database | `atrium_v2_registration_test`, owner `atrium_v2_local`, UTF8; CONNECT and TEMPORARY revoked from PUBLIC; used by the backend run below |
 | Local backend suite | **1532 passed, 1 skipped, 0 failed, 0 errors**; 41 test files reported results. The skip is the Windows symbolic-link permission test (it passes in Linux CI). The test network guard recorded no non-loopback connection attempt. Evidence: Local tests |
 | Working database after the run | Snapshot and table write counters unchanged |
@@ -603,8 +619,8 @@ observe them directly.
 
 | # | Decision | Recommendation on record | Needed before |
 |---|---|---|---|
-| D1 | Classroom's real capacity, description and amenities | Local: capacity 20 and amenities set through Admin (2026-12-13), description intentionally empty. Production: none recorded; do not invent; an admin enters real values | Classroom shown as a confirmed match in Find a Room |
-| D2 | Provision Meeting Room, Workspace and Focus Room in **production** (through Admin, as R6), and when | Follow R3–R5 after the first admin exists | Production pilot with four rooms |
+| D1 | Classroom's real capacity, description and amenities | Local: capacity 20 and amenities set through Admin (2026-12-13), description intentionally empty. Production: Classroom left unchanged on 2026-12-13 (capacity unset); do not invent; an admin enters real values | Classroom shown as a confirmed match in Find a Room |
+| D2 | Provision Meeting Room, Workspace and Focus Room in **production** (through Admin, as R6), and when | **Decided and done 2026-12-13:** created through Admin with capacities 10, 6 and 4; no descriptions or amenities | — |
 | D3 | Approve booking editing / rescheduling (workstream H, section 11.1) for implementation, after its design phase decides the precise scope (end time only, time, room, details), employee and admin permissions and acceptance criteria. **Already decided 2026-12-13:** accepted as a future enhancement for planning and design; not in V2; no delivery date | Design phase first, using the V2_SPEC B.1 room-move rules as input; not part of V2 | Any implementation work on workstream H |
 | D4 | Employee management in the app: which of list, deactivate/reactivate, role grant/revoke, password reset | No recommendation on record | Any employee-admin work |
 | D5 | Company booking policies: office hours, working days, maximum length, advance limit | Set `MAX_ADVANCE_DAYS` once confirmed (DEPLOYMENT §10) | Production policy enforcement |
@@ -613,11 +629,11 @@ observe them directly.
 | D8 | Backfill: create events for future confirmed bookings made while sync was off | Bounded, admin-run, future bookings only (V2_SPEC B.10 #12) | Turning sync on in an environment that has bookings |
 | D9 | Admin-facing sync tools (health detail, bulk retry, re-verify) and a production path for the operator scripts | None approved | Operating sync in production |
 | D10 | Separate database roles to protect the audit trail (S9) | Proposed | Claiming the audit trail is tamper-resistant |
-| D11 | Find a Room Phase 2 (backend finder) | Only after Phase 1 is evaluated (F8) | Phase 2 |
+| D11 | Find a Room Phase 2 (backend finder) | **Moot:** Find a Room cancelled 2026-12-13 (section 4.3) | — |
 | D12 | Move `docker-compose.yml` to PostgreSQL 18 | V2_SPEC B.10 #9 decided 18 for local and CI | Local parity work |
 | D13 | Room display order other than alphabetical | Keep alphabetical (R8) | — |
 | D14 | `scripts/admin_role.py` refuses port 5432, but the native local database runs on 5432; whether the tool should support that case through a reviewed change, or one-off audited scripts remain the local method | None recorded | The next local role change |
-| D15 | Enable registration in production (`REGISTRATION_ENABLED=true`) for a real Brevo registration through Render, or leave it off by a recorded decision (section 15.2 #4) | None recorded | Production registration; section 15.2 #4 |
+| D15 | Enable registration in production (`REGISTRATION_ENABLED=true`) for a real Brevo registration through Render, or leave it off by a recorded decision (section 15.2 #4) | **Decided 2026-12-13:** production delivery verified in a controlled window, then **off by default** until the owner decides the employee onboarding policy | Opening registration to employees |
 | D16 | Move hosting from Render Free to Northflank | Investigated 2026-12-13: Sandbox plan always on, needs a payment card, and the provider says it is not for production; not approved | Any hosting change |
 
 ## 14. Ordered completion roadmap
@@ -646,12 +662,12 @@ Depends on: nothing further (code is deployed). Independent of the local demonst
    notice and gets 403. (Done 2026-12-13: all passed; one cancelled "Smoke test"
    booking stays in history.)
 3. Provision the first Office Administrator (§12, P0–P5); check Admin views and the single
-   audit row.
+   audit row. (Done 2026-12-13: Faheem Hashim; audit row verified.)
 4. Decide D1 and D2; if approved, add the three rooms through Admin and enter Classroom's
-   real details.
+   real details. (D2 done 2026-12-13: three rooms added; Classroom left unchanged, D1 open.)
 5. Brevo verification (§7); then, with approval, enable registration and test it end to
-   end. (2026-12-13: verified locally; production key, IP ranges and settings deployed,
-   owner-reported; the production registration test waits for D15.)
+   end. (Done 2026-12-13 in a controlled window: delivery, registration, password and
+   sign-in; registration disabled again. Production link replay not separately verified.)
 6. Optional: client IP header checks (§3).
 
 Acceptance: each step's expected result recorded (outcomes only, no personal data or
@@ -689,7 +705,7 @@ Remaining, in order:
 Acceptance: each remaining step recorded with its outcome; four rooms returned by the
 API; no step marked done without its evidence.
 
-### Phase 3: UX integration
+### Phase 3: UX integration (**done** 2026-12-13: `88ce418` in PR #3, deployed in `42fc1e7`)
 
 Depends on: phase 2 steps 1–2 (real four-room data to check against).
 
@@ -704,7 +720,10 @@ Depends on: phase 2 steps 1–2 (real four-room data to check against).
 Acceptance: I1–I8 resolved on the merged branch; CI green; no regression in the `fb26e15`
 dialog behaviour; owner's visual sign-off.
 
-### Phase 4: Find a Room, Phase 1 (frontend)
+### Phase 4: Find a Room, Phase 1 (frontend) (**cancelled** 2026-12-13)
+
+Cancelled by the owner (section 4.3): not part of V2 and not a release blocker. The steps
+below are kept as a record only.
 
 Depends on: phase 3 (shared calendar and dialog code settled).
 
@@ -761,8 +780,7 @@ Each criterion below must hold with the evidence named.
 
 ### 15.1 Approved V2 scope complete
 
-1. Employees can sign in, view Day and Week schedules, find a room (Find a Room Phase 1),
-   book, view details, see upcoming and past/cancelled bookings and cancel, on phone,
+1. Employees can sign in, view Day and Week schedules, book, view details, see upcoming and past/cancelled bookings and cancel, on phone,
    tablet and desktop (Local tests in CI, and owner browser check).
 2. Admins can manage rooms, see and filter all bookings, cancel with a reason, view
    utilisation, policies and the audit trail (Local tests in CI; owner browser check).
@@ -771,18 +789,25 @@ Each criterion below must hold with the evidence named.
 
 ### 15.2 Production go-live ready
 
+Status 2026-12-13: **met** for the deployed milestone (each item below). This does not
+complete V2: section 15.1 and the open decisions in section 13 remain.
+
 1. Production runs the merged code at revision 0012 or later, with smoke tests recorded
-   (Production).
+   (Production). **Met:** `42fc1e7`, checks recorded in section 9.
 2. At least one Office Administrator exists in production, provisioned with its audit
-   row (Production).
+   row (Production). **Met:** Faheem Hashim, 2026-12-13.
 3. Production has the four approved rooms with real capacities and amenities, or a
-   recorded decision explains any exception (Production; D1, D2).
+   recorded decision explains any exception (Production; D1, D2). **Met with a recorded
+   exception:** four rooms; Classroom's capacity left unset and no amenities entered, by
+   the owner's decision (D1 open).
 4. Registration is either enabled after Brevo verification (External verification) or
-   deliberately left off by a recorded decision.
+   deliberately left off by a recorded decision. **Met:** verified, then off by decision
+   (D15).
 5. Google Calendar is either verified on a real calendar (External verification) or
-   deliberately left off by a recorded decision.
+   deliberately left off by a recorded decision. **Met:** off by decision; go-live is a
+   separate future decision (phase 5).
 6. CI passes on PostgreSQL 16 and 18.7 and the frontend checks, on the code that is
-   deployed.
+   deployed. **Met:** run `49147834964` on `42fc1e7`.
 
 ## 16. Development and safety rules for Claude Code
 
@@ -852,7 +877,7 @@ assumption.
 | # | Decision or fact | Source | Roadmap reference | Implementation evidence | Result |
 |---|---|---|---|---|---|
 | HC1 | Google Calendar rehearsals use a separate, spare Google account; the primary account is never used for testing; account and calendar confirmed before any real Google action | Historical project context; restated by the owner 2026-12-13 | GC1 (4.6), 7.2, phase 5 | README "Live testing uses a dedicated test account and calendar only"; no real Google action has taken place | Agrees |
-| HC2 | Find a Room: design approved, implementation pending | Owner, 2026-12-13 | 4.3 (F1–F9), phase 4, D11 | No `/find` page or finder endpoint at `6a13f73` | Agrees |
+| HC2 | Find a Room: design approved, implementation pending (later **cancelled** by the owner, 2026-12-13) | Owner, 2026-12-13 | 4.3 (F1–F9), phase 4, D11 | No `/find` page or finder endpoint at `6a13f73` | Agrees |
 | HC3 | Booking editing and rescheduling: future enhancement for planning and design only; D3 is the implementation gate | Owner, 2026-12-13 | B7, 11.1, D3 | No edit endpoint or UI | Agrees |
 | HC4 | Employee management needs an owner decision | Owner, 2026-12-13 | 6.2, D4 | No employee-management endpoints | Agrees |
 | HC5 | Other deferred features keep their original classifications | Owner, 2026-12-13 | 11 | None built | Agrees |

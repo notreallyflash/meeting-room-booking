@@ -6,9 +6,9 @@ Calendar sync.
 React (Vite, TypeScript) frontend, FastAPI backend, PostgreSQL database.
 
 **Status:** the multi-room application (migration head 0012) is deployed to
-production. Production room provisioning and the first production Office
-Administrator are still pending. Remaining work, including Find a Room, and open
-decisions are tracked in `docs/ATRIUM_MASTER_ROADMAP.md`.
+production (`42fc1e7`, 2026-12-13), with its first Office Administrator and four rooms.
+Registration and Google Calendar sync are off by decision. Remaining work and open
+decisions are tracked in `docs/ATRIUM_MASTER_ROADMAP.md` (Find a Room was cancelled).
 
 ## Prerequisites
 
