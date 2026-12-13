@@ -11,9 +11,11 @@ import hashlib
 import json
 import logging
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.request
 import wsgiref.simple_server
 from collections.abc import Callable, Iterator
@@ -53,6 +55,18 @@ ENV_TEXT = (
     "BREVO_SENDER_NAME='Meeting Room Booking'  # a comment\n"
 )
 GIT = shutil.which("git")
+
+# Connections a browser, a pre-connection or security software may open to the callback
+# listener before Google's reply: what each one sends (empty is closed at once; the
+# others stay open until the listener drops them).
+RAW_CONNECTIONS = {
+    "empty": b"",
+    "idle": b"",
+    "partial_line": b"GET /?state=",
+    "partial_headers": b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n",
+}
+# Complete requests that are not the sign-in reply.
+PROBES = {"favicon": "favicon.ico", "bare": ""}
 pytestmark = pytest.mark.skipif(GIT is None, reason="git is needed for the ignore checks")
 
 
@@ -79,7 +93,11 @@ class Sent:
 class Google:
     """Scripted answers of Google's token endpoint and Calendar API."""
 
-    callback: str = "consent"  # consent | forged_state | denied | silent
+    # consent | forged_state | missing_state | two_states | denied | silent
+    callback: str = "consent"
+    # Connections made before the reply, in order: keys of RAW_CONNECTIONS and PROBES.
+    before: tuple[str, ...] = ()
+    held: list[socket.socket] = field(default_factory=list)
     token_status: int = 200
     token_scope: str = SCOPE
     issue_refresh_token: bool = True
@@ -99,17 +117,37 @@ class Google:
         query = parse_qs(urlsplit(url).query)
         redirect, state = query["redirect_uri"][0], query["state"][0]
         reply = {
-            "consent": {"state": state, "code": AUTH_CODE, "scope": SCOPE},
-            "forged_state": {"state": "forged-state", "code": AUTH_CODE, "scope": SCOPE},
-            "denied": {"state": state, "error": "access_denied"},
+            "consent": [("state", state), ("code", AUTH_CODE), ("scope", SCOPE)],
+            "forged_state": [("state", "forged-state"), ("code", AUTH_CODE), ("scope", SCOPE)],
+            "missing_state": [("code", AUTH_CODE), ("scope", SCOPE)],
+            "two_states": [("state", state), ("state", state), ("code", AUTH_CODE)],
+            "denied": [("state", state), ("error", "access_denied")],
         }.get(self.callback)
+        # Raw connections are queued now, in order, ahead of everything else.
+        port = urlsplit(redirect).port
+        for kind in (k for k in self.before if k in RAW_CONNECTIONS):
+            conn = socket.create_connection(("127.0.0.1", port), timeout=10)
+            if RAW_CONNECTIONS[kind]:
+                conn.sendall(RAW_CONNECTIONS[kind])
+            if kind == "empty":
+                conn.close()
+            else:
+                self.held.append(conn)  # left open: the listener must drop it itself
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        addresses = [f"{redirect}{PROBES[k]}" for k in self.before if k in PROBES]
         if reply is not None:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            thread = threading.Thread(
-                target=lambda: opener.open(f"{redirect}?{urlencode(reply)}", timeout=10).read()
-            )
-            thread.start()
-            self.threads.append(thread)
+            addresses.append(f"{redirect}?{urlencode(reply)}")
+
+        def browse() -> None:
+            for address in addresses:
+                try:
+                    opener.open(address, timeout=10).read()
+                except (urllib.error.URLError, OSError):
+                    pass  # a 404 for a probe, a 400 for a forged reply, a closed listener
+
+        thread = threading.Thread(target=browse)
+        thread.start()
+        self.threads.append(thread)
         return True
 
     # requests' transport: every HTTPS request any session makes ends here.
@@ -187,12 +225,16 @@ class Google:
     def join(self) -> None:
         for thread in self.threads:
             thread.join(timeout=10)
+        for conn in self.held:
+            conn.close()
 
 
 @pytest.fixture
 def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[Google]:
     fake = Google()
     monkeypatch.setattr(flow_module.webbrowser, "get", lambda *_args: fake)
+    # Drop idle or unfinished callback connections quickly (the script uses 5 s).
+    monkeypatch.setattr(google_connect.CallbackHandler, "timeout", 0.5)
     monkeypatch.setattr(
         requests.adapters.HTTPAdapter, "send", lambda _self, request, **kw: fake.send(request)
     )
@@ -415,6 +457,119 @@ def test_no_sign_in_within_the_time_limit_stops(client_file: Path, google: Googl
 
     with pytest.raises(google_connect.Stop, match="No sign-in arrived"):
         google_connect.sign_in(flow, ACCOUNT, timeout_seconds=1)
+
+
+def test_the_sign_in_waits_up_to_fifteen_minutes() -> None:
+    assert google_connect.SIGN_IN_TIMEOUT_SECONDS == 900
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        ("empty",),
+        ("idle",),
+        ("partial_line",),
+        ("partial_headers",),
+        ("favicon", "bare"),
+        ("empty", "partial_line", "idle", "partial_headers", "favicon", "bare"),
+    ],
+)
+def test_connections_before_the_reply_do_not_use_up_the_sign_in(
+    repo: Path,
+    client_file: Path,
+    google: Google,
+    before: tuple[str, ...],
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    google.before = before
+
+    with caplog.at_level(logging.DEBUG):
+        assert connect(repo, client_file) == 0
+
+    assert google.code_exchange()["code"] == [AUTH_CODE]
+    assert f"GOOGLE_OAUTH_REFRESH_TOKEN={REFRESH_TOKEN}" in env_after(repo)
+    # Neither the sign-in address nor the reply's state or code is printed or logged.
+    state = parse_qs(urlsplit(google.auth_url).query)["state"][0]
+    output = capsys.readouterr()
+    for value in (google.auth_url, state, AUTH_CODE):
+        assert value not in output.out
+        assert value not in output.err
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize("callback", ["forged_state", "missing_state", "two_states"])
+def test_a_reply_without_exactly_this_sign_ins_state_stops_before_any_token_request(
+    repo: Path,
+    client_file: Path,
+    google: Google,
+    callback: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    google.callback = callback
+    google.before = ("empty", "favicon")  # the check still applies after other connections
+
+    assert connect(repo, client_file) == google_connect.EXIT_STOPPED
+
+    assert "state mismatch" in capsys.readouterr().out
+    assert google.token_requests() == []
+    assert env_after(repo) == ENV_TEXT
+
+
+def test_a_genuine_timeout_stops_and_reports_only_counts(
+    repo: Path,
+    client_file: Path,
+    google: Google,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    google.callback = "silent"  # Google never redirects back
+    google.before = ("empty", "favicon")
+    monkeypatch.setattr(google_connect, "SIGN_IN_TIMEOUT_SECONDS", 2)
+
+    assert connect(repo, client_file) == google_connect.EXIT_STOPPED
+
+    assert (
+        "No sign-in arrived within 2 seconds (connections to the listener: 2, without a "
+        "complete request: 1, other requests ignored: 1)"
+    ) in capsys.readouterr().out
+    assert google.token_requests() == []
+    assert env_after(repo) == ENV_TEXT
+
+
+@pytest.mark.parametrize(
+    ("callback", "before"),
+    [
+        ("silent", ()),
+        ("silent", ("partial_line", "idle")),
+        ("forged_state", ("empty",)),
+        ("missing_state", ()),
+        ("denied", ("empty",)),
+    ],
+)
+def test_no_credentials_are_persisted_after_a_failed_sign_in(
+    repo: Path,
+    client_file: Path,
+    google: Google,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    callback: str,
+    before: tuple[str, ...],
+) -> None:
+    google.callback, google.before = callback, before
+    monkeypatch.setattr(google_connect, "SIGN_IN_TIMEOUT_SECONDS", 2)
+    files_before = {p for p in tmp_path.rglob("*") if ".git" not in p.parts}
+
+    assert connect(repo, client_file) == google_connect.EXIT_STOPPED
+
+    assert (repo / ".env").read_bytes() == ENV_TEXT.encode()
+    files_after = {p for p in tmp_path.rglob("*") if ".git" not in p.parts}
+    assert files_after == files_before  # no temporary or token file left behind
+    for path in files_after:
+        if path.is_file():
+            data = path.read_bytes()
+            assert REFRESH_TOKEN.encode() not in data and AUTH_CODE.encode() not in data
+    assert google.token_requests() == []  # no code was ever exchanged
 
 
 def test_the_flow_is_built_for_pkce_and_ignores_proxy_and_ca_variables(

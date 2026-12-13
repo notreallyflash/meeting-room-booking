@@ -18,10 +18,16 @@ What it does, in order (nothing is saved unless every step passes)
    Google's own.
 2. Sign-in with Google's InstalledAppFlow (google-auth-oauthlib): PKCE S256, offline
    access, a consent prompt (so Google issues a refresh token), the account pre-selected
-   with login_hint, and exactly one scope, calendar.events.owned. The callback server
-   listens on 127.0.0.1 only, on a port the OS assigns, for one request, for at most
-   five minutes. The library checks the returned state; a denied consent, a wrong
-   state or a reduced scope stops here.
+   with login_hint, and exactly one scope, calendar.events.owned. The callback listener
+   is this script's own (not the library's one-shot run_local_server): it listens on
+   127.0.0.1 only, on a port the OS assigns, for at most 15 minutes, and keeps
+   listening until Google's reply arrives. A connection that sends no complete request
+   within CALLBACK_CONNECTION_TIMEOUT_SECONDS (an empty, speculative or partial one) is
+   dropped, and any other request is answered and ignored; neither ends the wait. The
+   reply's state is compared with this sign-in's (constant time) and checked again by
+   oauthlib in the code exchange, which also sends the PKCE verifier. A denied consent,
+   a wrong state or a reduced scope stops here. The sign-in address, the reply's query
+   string, the state and the code are never printed or logged.
 3. Checks with the new credentials: Google granted calendar.events.owned and a refresh
    token; you confirm at a prompt that the account you chose in the browser is
    --account; the refresh token works; the dedicated calendar is readable, its title is
@@ -57,18 +63,23 @@ Exit status: 0 success, 1 not started, 2 stopped by a check, 3 error, 130 interr
 """
 
 import argparse
+import hmac
 import io
 import json
 import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import time
+import webbrowser
+import wsgiref.simple_server
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
@@ -77,7 +88,7 @@ import google.auth.exceptions  # noqa: E402
 import google.auth.transport.requests  # noqa: E402
 import requests  # noqa: E402
 from dotenv import dotenv_values  # noqa: E402
-from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError  # noqa: E402
+from google_auth_oauthlib.flow import InstalledAppFlow  # noqa: E402
 from oauthlib.oauth2.rfc6749.errors import (  # noqa: E402
     AccessDeniedError,
     MismatchingStateError,
@@ -94,7 +105,14 @@ AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 CALENDAR_API = "https://www.googleapis.com/calendar/v3"
 CALENDAR_SUMMARY = "Meeting Room Bookings"  # the dedicated calendar's exact title
-SIGN_IN_TIMEOUT_SECONDS = 300
+SIGN_IN_TIMEOUT_SECONDS = 900
+# A callback connection that has not sent a complete request by then is dropped, so an
+# empty or speculative connection cannot hold the listener.
+CALLBACK_CONNECTION_TIMEOUT_SECONDS = 5
+SIGN_IN_SUCCESS_MESSAGE = (
+    "Meeting Room Booking: the Google sign-in is finished. "
+    "You can close this tab and return to the terminal."
+)
 HTTP_TIMEOUT_SECONDS = 15
 ENV_KEYS = ("GOOGLE_CALENDAR_ID", "GOOGLE_OAUTH_CLIENT_FILE", "GOOGLE_OAUTH_REFRESH_TOKEN")
 ENV_HEADER = "# Google Calendar sync (demo; written by backend/scripts/google_connect.py)"
@@ -353,33 +371,132 @@ def build_flow(client_config: Mapping[str, object]) -> InstalledAppFlow:
     return flow
 
 
+class CallbackServer(wsgiref.simple_server.WSGIServer):
+    """The loopback listener for Google's reply: one connection at a time, many in turn.
+
+    The port is held exclusively on Windows (as google-auth-oauthlib does), so no other
+    program can bind it meanwhile. A connection that fails (no complete request in time,
+    reset, broken) is dropped quietly: never printed, never logged.
+    """
+
+    allow_reuse_address = False
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.connections = 0
+        super().__init__(*args, **kwargs)
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def verify_request(self, request: object, client_address: object) -> bool:
+        self.connections += 1
+        return True
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        pass  # no traceback: it could quote the request
+
+
+class CallbackHandler(wsgiref.simple_server.WSGIRequestHandler):
+    """One HTTP request per connection, with a deadline for receiving it."""
+
+    timeout = CALLBACK_CONNECTION_TIMEOUT_SECONDS  # applied to the connection's socket
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        pass  # the request line holds the authorization code and the state
+
+
+class CallbackApp:
+    """Answers each request; remembers only the reply to this sign-in (or a forged one)."""
+
+    def __init__(self) -> None:
+        self.expected_state: str | None = None
+        self.query: str | None = None  # Google's reply: code (or error) and this state
+        self.mismatch = False  # a reply carrying a state that is not this sign-in's
+        self.requests = 0  # complete requests received
+        self.ignored = 0  # of those, requests that were not a sign-in reply at all
+
+    def __call__(self, environ: dict[str, str], start_response: Callable) -> Iterable[bytes]:
+        def answer(status: str, text: str) -> list[bytes]:
+            start_response(status, [("Content-Type", "text/plain; charset=utf-8")])
+            return [text.encode("utf-8")]
+
+        self.requests += 1
+        if self.query is not None or self.mismatch:
+            return answer("410 Gone", "This sign-in has already ended. Return to the terminal.")
+        query = environ.get("QUERY_STRING", "")
+        fields = parse_qs(query, keep_blank_values=True)
+        is_reply = "code" in fields or "error" in fields
+        at_root = environ.get("REQUEST_METHOD") == "GET" and environ.get("PATH_INFO") == "/"
+        if not (at_root and is_reply):
+            self.ignored += 1  # a favicon, a probe, a bare visit: answered, the wait goes on
+            return answer("404 Not Found", "This address only receives the Google sign-in reply.")
+        states = fields.get("state", [])
+        expected = self.expected_state or ""
+        if not (
+            expected
+            and len(states) == 1
+            and hmac.compare_digest(states[0].encode("utf-8"), expected.encode("utf-8"))
+        ):
+            self.mismatch = True
+            return answer("400 Bad Request", "This reply does not belong to this sign-in.")
+        self.query = query
+        return answer("200 OK", SIGN_IN_SUCCESS_MESSAGE)
+
+
+def wait_for_reply(server: CallbackServer, app: CallbackApp, timeout_seconds: float) -> str:
+    """Handle connections one after another until this sign-in's reply arrives.
+
+    Returns the reply's query string. Stops on a forged state, or when the time is up.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    while app.query is None and not app.mismatch:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Stop(
+                f"No sign-in arrived within {timeout_seconds:g} seconds (connections to the "
+                f"listener: {server.connections}, without a complete request: "
+                f"{server.connections - app.requests}, other requests ignored: {app.ignored})"
+            )
+        server.timeout = remaining
+        server.handle_request()  # one connection, or returns when the time is up
+    if app.mismatch:
+        raise Stop("The sign-in reply did not belong to this sign-in (state mismatch)")
+    return app.query or ""
+
+
 def sign_in(
     flow: InstalledAppFlow,
     account: str,
     *,
     open_browser: bool = True,
-    timeout_seconds: int = SIGN_IN_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
 ):
     """Google's consent screen, then the code exchange; returns the credentials."""
+    if timeout_seconds is None:
+        timeout_seconds = SIGN_IN_TIMEOUT_SECONDS
+    app = CallbackApp()
+    server = wsgiref.simple_server.make_server(
+        "127.0.0.1", 0, app, server_class=CallbackServer, handler_class=CallbackHandler
+    )  # loopback only; port 0: the OS assigns a free port
     try:
-        return flow.run_local_server(
-            host="127.0.0.1",
-            bind_addr="127.0.0.1",
-            port=0,  # the OS assigns a free port
-            open_browser=open_browser,
-            authorization_prompt_message=(
-                "If no browser window opened, open this address in a browser and sign in "
-                "as the central account:\n{url}\n"
-            ),
-            success_message=(
-                "Meeting Room Booking: the Google sign-in is finished. "
-                "You can close this tab and return to the terminal."
-            ),
-            timeout_seconds=timeout_seconds,
-            access_type="offline",
-            prompt="consent",
-            login_hint=account,
+        flow.redirect_uri = f"http://127.0.0.1:{server.server_port}/"
+        # The flow adds the PKCE challenge (S256) and a fresh state.
+        url, app.expected_state = flow.authorization_url(
+            access_type="offline", prompt="consent", login_hint=account
         )
+        if not open_browser:
+            raise Stop("This script signs in through your default browser only")
+        if not webbrowser.get().open(url, new=1, autoraise=True):
+            raise Stop("No browser could be opened for the Google sign-in")
+        minutes = timeout_seconds / 60
+        say(f"  Waiting up to {minutes:g} minutes for Google to return to this computer.")
+        query = wait_for_reply(server, app, timeout_seconds)
+        # oauthlib checks the state again and sends the PKCE verifier with the code. It
+        # insists on https for the reply's address; only the query is read from it.
+        flow.fetch_token(authorization_response=f"https://127.0.0.1:{server.server_port}/?{query}")
+        return flow.credentials
     except MismatchingStateError:
         raise Stop("The sign-in reply did not belong to this sign-in (state mismatch)") from None
     except AccessDeniedError:
@@ -387,8 +504,6 @@ def sign_in(
     except OAuth2Error as error:
         code = error.error if re.fullmatch(r"[a-z_]{1,64}", str(error.error)) else "unknown"
         raise Stop(f"Google refused the sign-in ({code})") from None
-    except WSGITimeoutError:
-        raise Stop(f"No sign-in arrived within {timeout_seconds} seconds") from None
     except Warning:  # oauthlib: the granted scope differs from the requested one
         raise Stop(
             "Google did not grant the Calendar permission (calendar.events.owned); "
@@ -396,6 +511,8 @@ def sign_in(
         ) from None
     except requests.RequestException as error:
         raise Stop(f"The code exchange with Google failed ({type(error).__name__})") from None
+    finally:
+        server.server_close()
 
 
 def check_granted(credentials: object) -> None:
