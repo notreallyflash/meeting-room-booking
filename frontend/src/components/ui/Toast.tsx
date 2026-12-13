@@ -51,7 +51,7 @@ export function Toast({ message, onDismiss }: ToastProps) {
             <Icon name="check" size={14} />
           </span>
           <p className="min-w-0 flex-1 py-0.5 font-medium break-words">{message}</p>
-          <Button variant="ghost" size="sm" onClick={onDismiss} className="-my-1.5 max-sm:h-10">
+          <Button variant="ghost" size="sm" onClick={onDismiss} className="-my-1.5">
             Dismiss
           </Button>
         </div>

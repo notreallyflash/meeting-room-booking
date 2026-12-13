@@ -1,4 +1,13 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { useSearchParams } from 'react-router'
 import {
   useAdminBookings,
@@ -10,7 +19,7 @@ import {
   useUtilisation,
 } from '../api/admin'
 import { errorMessage } from '../api/client'
-import type { AdminBooking, AdminRoom, AuditEntry, BookingStatus, RoomInput } from '../api/types'
+import type { AdminBooking, AdminRoom, AuditEntry, BookingStatus, RoomInput, RoomUtilisation } from '../api/types'
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Dialog } from '../components/ui/Dialog'
@@ -19,6 +28,7 @@ import { Panel } from '../components/ui/Panel'
 import { Toast } from '../components/ui/Toast'
 import { AMENITY_LABELS, amenityLabel } from '../lib/rooms'
 import { addDays, formatDayShort, formatTime, formatTimeRange, officeDay, today } from '../lib/time'
+import { PHONE_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { useNow } from '../lib/useNow'
 
 /** backend/app/models.py: CANCEL_REASON_MIN_LENGTH / MAX_LENGTH. */
@@ -44,6 +54,7 @@ export function AdminPage() {
   const requested = params.get('view')
   const view: View = VIEWS.some((item) => item.view === requested) ? (requested as View) : 'bookings'
   const [toast, setToast] = useState<string | null>(null)
+  const panelId = useId()
 
   return (
     <div className="space-y-5">
@@ -54,27 +65,9 @@ export function AdminPage() {
         </div>
       </header>
 
-      <div role="tablist" aria-label="Admin sections" className="flex gap-1 overflow-x-auto border-b border-line">
-        {VIEWS.map((item) => (
-          <button
-            key={item.view}
-            type="button"
-            role="tab"
-            aria-selected={view === item.view}
-            onClick={() => setParams(item.view === 'bookings' ? {} : { view: item.view })}
-            className={`relative shrink-0 px-3 py-2.5 text-sm font-semibold ${
-              view === item.view ? 'text-ink' : 'text-ink-secondary hover:text-ink'
-            }`}
-          >
-            {item.label}
-            {view === item.view && (
-              <span aria-hidden="true" className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-accent" />
-            )}
-          </button>
-        ))}
-      </div>
+      <SectionTabs view={view} onSelect={(next) => setParams(next === 'bookings' ? {} : { view: next })} panelId={panelId} />
 
-      <div role="tabpanel">
+      <div role="tabpanel" id={panelId} aria-labelledby={tabId(panelId, view)}>
         {view === 'bookings' && <BookingsView onDone={setToast} />}
         {view === 'rooms' && <RoomsView onDone={setToast} />}
         {view === 'utilisation' && <UtilisationView />}
@@ -82,6 +75,124 @@ export function AdminPage() {
       </div>
 
       {toast && <Toast message={toast} onDismiss={() => setToast(null)} />}
+    </div>
+  )
+}
+
+// --- Section tabs ------------------------------------------------------------------------
+
+const tabId = (panelId: string, view: View) => `${panelId}-tab-${view}`
+
+/**
+ * The admin sections as tabs (WAI-ARIA tabs pattern, automatic activation): one Tab stop,
+ * on the selected tab; Left and Right move to the previous and next tab (wrapping), Home
+ * and End to the first and last, and select it. The section is in the URL (?view=), so a
+ * selection is also a link that can be shared or reloaded.
+ *
+ * On a narrow screen the strip scrolls sideways: a faded edge shows on the side where more
+ * tabs are, and the selected tab is always scrolled into view.
+ */
+function SectionTabs({ view, onSelect, panelId }: { view: View; onSelect: (view: View) => void; panelId: string }) {
+  const strip = useRef<HTMLDivElement>(null)
+  const [more, setMore] = useState({ before: false, after: false })
+
+  const measure = useCallback(() => {
+    const element = strip.current
+    if (!element) return
+    const before = element.scrollLeft > 1
+    const after = element.scrollLeft + element.clientWidth < element.scrollWidth - 1
+    setMore((current) => (current.before === before && current.after === after ? current : { before, after }))
+  }, [])
+
+  // When the strip narrows (a page scrollbar appears, the window shrinks) or a tab widens
+  // (the web font arrives), bring the selected tab back fully into the strip: sideways only,
+  // so the page itself never scrolls.
+  const reveal = useCallback(() => {
+    const element = strip.current
+    const selected = element?.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (!element || !selected) return
+    const box = element.getBoundingClientRect()
+    const tab = selected.getBoundingClientRect()
+    if (tab.left < box.left) element.scrollLeft -= box.left - tab.left
+    else if (tab.right > box.right) element.scrollLeft += Math.min(tab.right - box.right, tab.left - box.left)
+    measure()
+  }, [measure])
+
+  useLayoutEffect(() => {
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(reveal) : null
+    if (strip.current) {
+      observer?.observe(strip.current)
+      strip.current.querySelectorAll('[role="tab"]').forEach((tab) => observer?.observe(tab))
+    }
+    window.addEventListener('resize', reveal)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', reveal)
+    }
+  }, [measure, reveal])
+
+  // The selected tab is never left hidden off the edge (after a reload, or arrow keys).
+  useLayoutEffect(() => {
+    const selected = strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+    selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    measure()
+  }, [view, measure])
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const index = VIEWS.findIndex((item) => item.view === view)
+    const last = VIEWS.length - 1
+    const next =
+      event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
+        : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+          : event.key === 'Home' ? 0
+            : event.key === 'End' ? last
+              : null
+    if (next === null) return
+    event.preventDefault()
+    onSelect(VIEWS[next].view)
+    document.getElementById(tabId(panelId, VIEWS[next].view))?.focus()
+  }
+
+  const fade = 'pointer-events-none absolute inset-y-0 w-10 from-canvas to-transparent'
+  return (
+    <div className="relative">
+      <div
+        ref={strip}
+        role="tablist"
+        aria-label="Admin sections"
+        onKeyDown={onKeyDown}
+        onScroll={measure}
+        className="flex gap-1 overflow-x-auto border-b border-line [scrollbar-width:none]"
+      >
+        {VIEWS.map((item) => {
+          const selected = view === item.view
+          return (
+            <button
+              key={item.view}
+              id={tabId(panelId, item.view)}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              // Only the selected tab's panel is rendered: the others control nothing yet.
+              aria-controls={selected ? panelId : undefined}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onSelect(item.view)}
+              className={`relative min-h-11 shrink-0 px-3 py-2.5 text-sm font-semibold focus-visible:outline-offset-[-3px] sm:min-h-0 ${
+                selected ? 'text-ink' : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              {item.label}
+              {selected && (
+                <span aria-hidden="true" className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-accent" />
+              )}
+            </button>
+          )
+        })}
+      </div>
+      {/* More tabs off the edge: the strip fades out on that side (a hint, not a control). */}
+      {more.before && <span aria-hidden="true" data-tabs-more="before" className={`${fade} left-0 bg-linear-to-r`} />}
+      {more.after && <span aria-hidden="true" data-tabs-more="after" className={`${fade} right-0 bg-linear-to-l`} />}
     </div>
   )
 }
@@ -223,20 +334,21 @@ function BookingsView({ onDone }: { onDone: (message: string) => void }) {
                     </p>
                   )}
                 </div>
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                      booking.status === 'cancelled'
-                        ? 'bg-danger-soft text-danger'
-                        : ended
-                          ? 'bg-canvas-deep text-ink-secondary'
-                          : 'bg-success-soft text-success'
-                    }`}
-                  >
-                    {booking.status === 'cancelled' ? 'Cancelled' : ended ? 'Ended' : 'Confirmed'}
-                  </span>
+                {/* Confirmed is the normal state, so it carries no badge: only the exceptions
+                    (Cancelled, Ended) do. Cancel is a neutral action here; the dialog it opens
+                    is the destructive step, with the reason and the red confirm. */}
+                <div className="flex items-center gap-3 empty:hidden">
+                  {(booking.status === 'cancelled' || ended) && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                        booking.status === 'cancelled' ? 'bg-danger-soft text-danger' : 'bg-canvas-deep text-ink-secondary'
+                      }`}
+                    >
+                      {booking.status === 'cancelled' ? 'Cancelled' : 'Ended'}
+                    </span>
+                  )}
                   {cancellable && (
-                    <Button size="sm" variant="danger-outline" onClick={() => setCancelling(booking)}>
+                    <Button size="sm" variant="secondary" onClick={() => setCancelling(booking)}>
                       Cancel<span className="sr-only"> {booking.title}</span>
                     </Button>
                   )}
@@ -491,7 +603,7 @@ function RoomDialog({
           </p>
           <div className="grid gap-1 sm:grid-cols-2">
             {Object.entries(AMENITY_LABELS).map(([code, label]) => (
-              <label key={code} className="flex min-h-10 items-center gap-2 text-sm">
+              <label key={code} className="flex min-h-11 items-center gap-2 text-sm sm:min-h-10">
                 <input
                   type="checkbox"
                   className="size-4 accent-[var(--color-accent)]"
@@ -585,10 +697,68 @@ function hours(minutes: number): string {
   return `${Number.isInteger(value) ? value : value.toFixed(1)} h`
 }
 
+/**
+ * Below 640px: one card per room, the same figures as the table. The share is written
+ * out ("30% of open time booked") beside a full-width bar, so the bar only illustrates it:
+ * nothing depends on its colour or length.
+ */
+function UtilisationCards({ rows }: { rows: RoomUtilisation[] }) {
+  return (
+    <ul aria-label="Utilisation by room" className="divide-y divide-line">
+      {rows.map((row) => {
+        const share = row.utilisation === null ? null : Math.round(row.utilisation * 100)
+        return (
+          <li key={row.room_id} aria-label={row.room_name} className="space-y-2.5 px-4 py-4">
+            <p className="font-semibold break-words">
+              {row.room_name}
+              {!row.is_active && <span className="ml-1 font-normal text-muted">(inactive)</span>}
+            </p>
+            {share === null ? (
+              <p className="text-sm text-muted">No open time</p>
+            ) : (
+              <div className="space-y-1.5">
+                <p className="text-sm">
+                  <span className="text-lg font-semibold tabular-nums">{share}%</span>
+                  <span className="text-ink-secondary"> of open time booked</span>
+                </p>
+                <span aria-hidden="true" className="block h-2 overflow-hidden rounded-full bg-canvas-deep">
+                  <span className="block h-full rounded-full bg-accent" style={{ width: `${share}%` }} />
+                </span>
+              </div>
+            )}
+            {/* Each figure stays whole; on the narrowest phones the last moves to a second line. */}
+            <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm whitespace-nowrap">
+              <div>
+                <dt className="text-xs text-ink-secondary">Booked</dt>
+                <dd className="font-medium tabular-nums">
+                  {hours(row.booked_minutes)}
+                  <span className="font-normal text-muted"> of {hours(row.open_minutes)}</span>
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-ink-secondary">Bookings</dt>
+                <dd className="font-medium tabular-nums">{row.bookings}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-ink-secondary">Avg. attendees</dt>
+                <dd className="font-medium tabular-nums">
+                  {row.average_attendees === null ? '—' : row.average_attendees.toFixed(1)}
+                </dd>
+              </div>
+            </dl>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 function UtilisationView() {
   const [from, setFrom] = useState(addDays(today(), -6))
   const [to, setTo] = useState(today())
   const usage = useUtilisation(from, to)
+  // Phones get one card per room: the five-column table does not fit 375px.
+  const phone = useMediaQuery(PHONE_QUERY)
 
   return (
     <Panel title="Room utilisation" icon="clock" flush>
@@ -607,6 +777,8 @@ function UtilisationView() {
         <LoadError error={usage.error} onRetry={() => void usage.refetch()} />
       ) : usage.data.length === 0 ? (
         <Empty>No rooms.</Empty>
+      ) : phone ? (
+        <UtilisationCards rows={usage.data} />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[36rem] text-left text-sm">

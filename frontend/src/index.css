@@ -167,3 +167,33 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+/*
+ * The Day calendar's own scroll area (many rooms): scrollbars always shown, never the
+ * overlay kind that only appears while scrolling (macOS, phones), so it is clear the rooms
+ * continue to the side. In the palette: a clay thumb on the canvas.
+ */
+@utility scrollbar-visible {
+  &::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+  &::-webkit-scrollbar-track {
+    background: var(--color-canvas);
+  }
+  &::-webkit-scrollbar-thumb {
+    border: 3px solid var(--color-canvas);
+    border-radius: 999px;
+    background: var(--color-line-strong);
+  }
+  &::-webkit-scrollbar-thumb:hover {
+    background: var(--color-ink-secondary);
+  }
+  &::-webkit-scrollbar-corner {
+    background: var(--color-canvas);
+  }
+  /* Firefox has no ::-webkit-scrollbar; there, the standard properties. */
+  @supports not selector(::-webkit-scrollbar) {
+    scrollbar-color: var(--color-line-strong) var(--color-canvas);
+  }
+}

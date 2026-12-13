@@ -245,7 +245,7 @@ export function MyBookingsPage() {
         </div>
         <Link
           to="/"
-          className="inline-flex h-10 items-center gap-2 rounded-md border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-canvas"
+          className="inline-flex h-11 items-center gap-2 rounded-md border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-canvas sm:h-10"
         >
           <Icon name="timeline" />
           Go to schedule
@@ -266,7 +266,7 @@ export function MyBookingsPage() {
               setNotice(null)
               setParams(item.scope === 'upcoming' ? {} : { scope: item.scope })
             }}
-            className={`flex h-10 items-center rounded-md px-4 text-sm font-medium ${
+            className={`flex h-11 items-center rounded-md px-4 text-sm font-medium sm:h-10 ${
               scope === item.scope ? 'bg-ink text-white' : 'text-ink-secondary hover:bg-canvas-deep hover:text-ink'
             }`}
           >

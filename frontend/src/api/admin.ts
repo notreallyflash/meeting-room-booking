@@ -50,10 +50,12 @@ export function useAdminBookings(filters: AdminBookingFilters) {
   })
 }
 
+/** Asks nothing until both dates are set: the server refuses a range missing either (422). */
 export function useUtilisation(from: string, to: string) {
   return useQuery({
     queryKey: [ADMIN_KEY, 'utilisation', from, to],
     queryFn: () => apiRequest<RoomUtilisation[]>(`/admin/utilisation${query({ from, to })}`),
+    enabled: Boolean(from && to),
     ...QUERY_DEFAULTS,
   })
 }

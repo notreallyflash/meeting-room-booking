@@ -4,15 +4,17 @@ import { useLogout } from '../api/auth'
 import type { Employee } from '../api/types'
 import { clearSessionExpired } from '../auth/sessionExpiry'
 import { initials } from '../lib/initials'
+import { PHONE_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { Brand } from './BrandMark'
 import { Icon } from './ui/Icon'
 
 const PRODUCT_NAME = 'Atrium'
 
-type NavItem = { to: string; label: string; end: boolean }
+/** short: the label in the phone's bottom bar, where three sections share 375px. */
+type NavItem = { to: string; label: string; short?: string; end: boolean }
 
 const NAV: NavItem[] = [
-  { to: '/', label: 'Room Schedule', end: true },
+  { to: '/', label: 'Room Schedule', short: 'Schedule', end: true },
   { to: '/bookings', label: 'My Bookings', end: false },
 ]
 /** Shown only to Office Administrators; the server checks the role on every admin request. */
@@ -37,12 +39,14 @@ function usePageTitle(pathname: string, nav: NavItem[]) {
  *   email are shown from 1200px; below that only the initials (the name stays
  *   available to screen readers).
  * - Below 640px: the same app bar without the tabs; the sections move to a
- *   bottom bar within thumb reach, with 56px targets.
+ *   bottom bar within thumb reach, with 56px targets and labels on one line
+ *   ("Room Schedule" is shortened to "Schedule" there, so three sections fit 320px).
  */
 export function AppShell({ employee, children }: { employee: Employee; children: ReactNode }) {
   const logout = useLogout()
   const { pathname } = useLocation()
   const nav = employee.role === 'admin' ? ADMIN_NAV : NAV
+  const phone = useMediaQuery(PHONE_QUERY)
   usePageTitle(pathname, nav)
 
   return (
@@ -74,15 +78,18 @@ export function AppShell({ employee, children }: { employee: Employee; children:
                 key={item.to}
                 to={item.to}
                 end={item.end}
+                // The phone shows the short label; the link keeps its full name ("Schedule" is
+                // part of it, so speech input by the visible word still works).
+                aria-label={item.short ? item.label : undefined}
                 className={({ isActive }) =>
-                  `relative inline-flex flex-1 items-center justify-center px-3 text-sm font-semibold focus-visible:outline-offset-[-4px] sm:flex-none ${
+                  `relative inline-flex min-w-0 flex-1 items-center justify-center px-2 text-sm font-semibold whitespace-nowrap focus-visible:outline-offset-[-4px] sm:flex-none sm:px-3 ${
                     isActive ? 'text-ink' : 'text-ink-secondary hover:text-ink'
                   }`
                 }
               >
                 {({ isActive }) => (
                   <>
-                    {item.label}
+                    {phone && item.short ? item.short : item.label}
                     {/* Active marker: under the tab in the app bar, on top in the bottom bar. */}
                     {isActive && (
                       <span

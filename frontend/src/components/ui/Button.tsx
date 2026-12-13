@@ -18,7 +18,10 @@ const VARIANT: Record<Variant, string> = {
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant
-  /** md: 40px tall on phones (touch), 36px from 640px; the default. sm: 32px, for inline actions. */
+  /**
+   * md: the default, 36px from 640px. sm: 32px from 640px, for inline actions.
+   * Both are 44px tall on phones (below 640px), the minimum touch target.
+   */
   size?: 'sm' | 'md'
 }
 
@@ -30,7 +33,7 @@ export function Button({
   className = '',
   ...rest
 }: ButtonProps) {
-  const sizing = size === 'sm' ? 'h-8 px-3 text-sm' : 'h-10 px-4 text-sm sm:h-9 sm:px-3.5'
+  const sizing = size === 'sm' ? 'h-11 px-3 text-sm sm:h-8' : 'h-11 px-4 text-sm sm:h-9 sm:px-3.5'
   return (
     <button
       type={type}

@@ -197,6 +197,29 @@ test('an empty day says so and offers the whole day', async () => {
   expect(hqHeader().getByText('No bookings')).toBeInTheDocument()
 })
 
+test('the empty-day hint is pinned with the toolbar, so the opening scroll never hides it', async () => {
+  createFakeApi()
+  renderApp('/?date=2026-12-08')
+
+  const hint = await screen.findByText('Nothing is booked yet. Choose any available time to book it.')
+  // The toolbar is the sticky bar holding the date heading and the Book button.
+  const toolbar = screen.getByRole('heading', { level: 1, name: 'Tuesday 8 December 2026' }).closest('.sticky')!
+  expect(toolbar).toContainElement(hint)
+  expect(toolbar).toContainElement(screen.getByRole('button', { name: 'Book a room' }))
+  // Shown once, not also above the calendar.
+  expect(screen.getAllByText(/Nothing is booked yet/)).toHaveLength(1)
+})
+
+test('on a phone the empty-day hint stays with the day’s notices', async () => {
+  onPhone()
+  createFakeApi()
+  renderApp('/?date=2026-12-08')
+
+  const hint = await screen.findByText('Nothing is booked yet. Choose any available time to book it.')
+  expect(hint.closest('.sticky')).toBeNull()
+  expect(screen.getByRole('region', { name: 'Room schedule' })).toContainElement(hint)
+})
+
 test('a fully booked day says there is no time left', async () => {
   const api = createFakeApi()
   api.addBooking({ title: 'All-day workshop', start_at: at(TODAY, '08:00'), end_at: at(TODAY, '18:00'), mine: false })

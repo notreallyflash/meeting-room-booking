@@ -72,7 +72,7 @@ export function TextField({
         id={id}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(id, error, hint)}
-        className={`${CONTROL} h-10 ${borderFor(error)} ${className}`}
+        className={`${CONTROL} h-11 sm:h-10 ${borderFor(error)} ${className}`}
         {...rest}
       />
     </Frame>
@@ -117,7 +117,7 @@ export function SelectField({
         id={id}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(id, error, hint)}
-        className={`${CONTROL} h-10 ${borderFor(error)} ${className}`}
+        className={`${CONTROL} h-11 sm:h-10 ${borderFor(error)} ${className}`}
         {...rest}
       >
         {children}
@@ -150,7 +150,7 @@ export function PasswordField({
           type={visible ? 'text' : 'password'}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy(id, error, hint)}
-          className={`${CONTROL} h-10 pr-16 ${borderFor(error)} ${className}`}
+          className={`${CONTROL} h-11 pr-16 sm:h-10 ${borderFor(error)} ${className}`}
           {...rest}
         />
         <button
@@ -158,7 +158,9 @@ export function PasswordField({
           onClick={() => setVisible((shown) => !shown)}
           aria-controls={id}
           aria-label={visible ? `Hide ${name}` : `Show ${name}`}
-          className="absolute inset-y-0.5 right-0.5 rounded px-3 text-sm font-medium text-accent hover:bg-accent-soft"
+          // Phones: the field's full 44px height and at least 44px wide (touch); from 640px
+          // inset 2px inside the field's border, as before.
+          className="absolute inset-y-0 right-0 min-w-11 rounded-r-md px-3 text-sm font-medium text-accent hover:bg-accent-soft sm:inset-y-0.5 sm:right-0.5 sm:min-w-0 sm:rounded"
         >
           {visible ? 'Hide' : 'Show'}
         </button>
