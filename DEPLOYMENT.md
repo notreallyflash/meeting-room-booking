@@ -30,12 +30,13 @@ trusted extension) have since been run from 0004 on PostgreSQL 18.7, locally and
 Neon branch `rehearsal-0012` (section 5). Use client tools (`pg_dump`, `psql`) of at
 least the server's major version: section 6.
 
-**Status (2026-12-12).** Neon `production` was migrated from 0004 to 0012 on
+**Status (2026-12-13).** Neon `production` was migrated from 0004 to 0012 on
 2026-12-12 by the owner, with the reviewed helper (section 5), and the helper's `verify`
-passed. Until the new code is deployed (section 9, steps 9 and 10), the Render service
-must stay suspended. Brevo delivery is not yet verified (section 7), so registration
-stays off. Every step marked **VERIFY** must be checked on the real services before the
-supervisor is given the address.
+passed. PR #1 was merged and `3a78688` deployed to Render on 2026-12-12 (section 9,
+steps 9 and 10); on 2026-12-13 the health checks passed and registration was confirmed
+off. Brevo is verified locally and configured on Render, but production delivery is not
+yet tested (section 7), so registration stays off. Every step marked **VERIFY** must be
+checked on the real services before the supervisor is given the address.
 
 The Render service is at **`https://meeting-room-booking-zzjb.onrender.com`**. Render
 appended `-zzjb` to the service name, so wherever this document says
@@ -583,6 +584,15 @@ repository, cloud drives and chat.
 With it off, the registration endpoints answer 404 and the sign-up page is not
 offered. Turn it on only after every check below passes.
 
+**Status (2026-12-13).** Verified locally, outside production: a real email through
+the Brevo API, then registration, password setup and sign-in on an isolated test
+database, with the used link refused; that test's API key was then revoked.
+Owner-reported: a separate production key was created, Render's outbound IP ranges
+were authorised in Brevo, and the Brevo settings were saved and deployed to Render.
+**Not yet tested:** delivery through the deployed Render service with a real
+production registration. Registration stays off until that decision
+(`docs/ATRIUM_MASTER_ROADMAP.md`, D15).
+
 **What the app sends.** One `POST https://api.brevo.com/v3/smtp/email` per email,
 with header `api-key`. Brevo requires `htmlContent` when no template is used, so
 each message has two parts:
@@ -703,17 +713,18 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 The infrastructure already exists:
 * the Neon project (PostgreSQL 18.7, Frankfurt);
 * **the Render service**, `https://meeting-room-booking-zzjb.onrender.com`. It was
-  created once and runs an earlier deploy, not this branch. **Do not create another
+  created once; since 2026-12-12 it runs `3a78688` (step 10). **Do not create another
   service or apply the Blueprint again.** A second free service would also share
   the workspace's free hours (section 1).
 
-Steps 1 to 6 and 8 are done. Step 7 is checked again just before step 9. From step 9
-on, each is run by the owner, in this order, and none may be skipped.
+Steps 1 to 6 and 8 to 10 are done (status 2026-12-13). Step 7 (Auto-Deploy off) still
+needs the owner's confirmation, and step 11 is partly done. Each remaining step is run
+by the owner, in this order, and none may be skipped.
 
 1. **Done: release commit.** The release is on `feat/g15-calendar-sync` and pushed
    (the release commit `b04715d` and documentation commits after it).
 2. **Done: pull request.** PR #1, `feat/g15-calendar-sync` into
-   `deploy/render-neon-brevo`, is open and **not merged**.
+   `deploy/render-neon-brevo`.
 3. **Done: Neon branches** `backup-before-0012` and `rehearsal-0012` (section 5). Neither is
    deleted.
 4. **Done: read-only preflight of `production`** (at 0004).
@@ -724,27 +735,29 @@ on, each is run by the owner, in this order, and none may be skipped.
 7. **Confirm that the live Render service has Auto-Deploy off** (service
    Settings). `render.yaml` says `autoDeployTrigger: "off"`, but the live service's
    own setting is what counts, and the repository cannot show it. If auto-deploy is
-   on, merging in step 9 would deploy the new code at once. Check it again immediately
-   before step 9, whatever was seen before the migration.
+   on, any future merge into `deploy/render-neon-brevo` would deploy at once, before a
+   migration or a check could run. Confirm it is off before every future merge.
 8. **Done: `production` migrated to 0012** (2026-12-12) with the reviewed helper
-   (section 5, steps 1 to 5); `verify` passed. The Render service stays suspended until
-   step 10.
-9. **Merge PR #1** into `deploy/render-neon-brevo`, only after step 8, with the service still
-   suspended: this code fails on an older schema (section 5). Before merging, check that
-   the PR's head commit contains this reviewed `DEPLOYMENT.md` (with section 12's
-   first-administrator procedure); if it does not, push it first. Then re-check step 7.
-10. **Set the environment with *Save only*, then resume and deploy by hand to the existing
-    service.** In Render → Environment, change variables with **Save only**, never *Save and
-    deploy* or *Save, rebuild and deploy*: a save that deploys could start a build before the
-    merge has been checked. Then Resume, then at once Manual Deploy, latest commit. Resuming
-    may first start the old code on the new schema, which is untested (**VERIFY**): let
-    nobody use the site until the new deploy is live. If the deploy or step 11 fails,
-    suspend the service again and stop.
+   (section 5, steps 1 to 5); `verify` passed. The Render service was kept suspended
+   until the deployment in step 10, which was completed on 2026-12-12.
+9. **Done: PR #1 has already been merged** into `deploy/render-neon-brevo` (2026-12-12
+   13:47 UTC, merge `3a78688`). It was merged after step 8, while the service was still
+   suspended, because this code fails on an older schema (section 5). This step is
+   complete; there is nothing to merge again.
+10. **Done: deployed** (`3a78688`, Render deployment record: success, 2026-12-12 13:55
+    UTC). How it was done: environment variables were changed in Render → Environment
+    with **Save only**, never *Save and deploy* or *Save, rebuild and deploy*, so that no
+    save could start a build before the merge had been checked; the service was then
+    resumed and deployed by hand straight away (Manual Deploy, latest commit). Resuming
+    could briefly start the old code on the new schema, which was untested (**VERIFY**),
+    so the site was not to be used until the new deploy was live. The planned fallback,
+    had the deploy or step 11 failed, was to suspend the service again and stop.
 
-    Compared with the previously deployed commit `2e2b867`, this release adds **no required
-    variable**; `render.yaml` adds only the optional `GOOGLE_*` keys, which stay unset. Read
-    every value first, and change only what the list below shows is wrong (usually only
-    `ROOM_NAME`).
+    Compared with the previously deployed commit `2e2b867`, this release added **no
+    required variable**; `render.yaml` added only the optional `GOOGLE_*` keys, which
+    stayed unset. The procedure was to read every value first and change only what the
+    list below shows as wrong (usually only `ROOM_NAME`). The environment rules applied
+    for this release, which still hold:
     * `CORS_ORIGINS` and `APP_BASE_URL` must equal the `-zzjb` origin exactly
       (section 2).
     * `ROOM_NAME` must be `Classroom`.
@@ -753,7 +766,9 @@ on, each is run by the owner, in this order, and none may be skipped.
     * `CLIENT_IP_HEADER` stays unset until section 3 is verified; never set
       `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`.
 11. **Smoke tests.** A green health check proves nothing about the schema (see
-    "Health checks are not schema checks" below).
+    "Health checks are not schema checks" below). Status 2026-12-13: the two health
+    checks and `GET /api/v1/auth/registration` (`{"enabled":false}`) passed; the
+    sign-in, booking and Admin checks below are not yet recorded.
     * `/api/v1/health/live` answers 200.
     * `/api/v1/health` reports `database: ok`. The first call after Neon has been
       idle can report `unavailable` while Neon resumes: repeat it once.
