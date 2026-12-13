@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
+import type { AuditEntry } from '../api/types'
 import { at, createFakeApi, HUDDLE_ROOM, LAYLA, NOURA, OMAR, TODAY, type FakeApi } from './fakeApi'
 import { renderApp } from './renderApp'
 
@@ -349,6 +350,68 @@ test('the audit trail lists changes, and an empty one says so', async () => {
 
   expect(await screen.findByText('Owner (operator tool)')).toBeInTheDocument()
   expect(screen.getByText('Reason: Pilot office manager')).toBeInTheDocument()
+})
+
+test('each audit entry names what it acted on and shows before and after', async () => {
+  const api = asAdmin()
+  const entry = (id: string, fields: Partial<AuditEntry>): AuditEntry => ({
+    id,
+    created_at: '2026-12-06T08:30:00+03:00',
+    actor_name: 'Noura Admin',
+    action: 'room.update',
+    target_type: 'room',
+    target_id: HUDDLE_ROOM.id,
+    reason: null,
+    detail: {},
+    ...fields,
+  })
+  api.state.audit.push(
+    entry('a1', {
+      detail: {
+        capacity: { from: 4, to: 6 },
+        amenities: { from: ['display'], to: ['display', 'whiteboard'] },
+        description: { from: 'Old text', to: 'New text' },
+      },
+    }),
+    entry('a2', { action: 'room.deactivate', reason: 'Renovation', detail: { upcoming_bookings: 1 } }),
+    entry('a3', {
+      action: 'booking.cancel',
+      target_type: 'booking',
+      target_id: '00000000-0000-4000-8000-000000000999',
+      reason: 'Fire drill',
+      detail: {
+        employee_id: LAYLA.id,
+        room_id: HUDDLE_ROOM.id,
+        start_at: '2026-12-07T07:00:00+00:00',
+        end_at: '2026-12-07T08:00:00+00:00',
+      },
+    }),
+    entry('a4', {
+      actor_name: null,
+      action: 'role.grant',
+      target_type: 'employee',
+      target_id: OMAR.id,
+      detail: { role: { from: 'employee', to: 'admin' }, by: 'scripts/admin_role.py' },
+    }),
+  )
+  renderApp('/admin?view=audit')
+
+  const items = await screen.findAllByRole('listitem')
+  const edited = items.find((item) => item.textContent?.includes('edited a room'))!
+  expect(edited).toHaveTextContent('edited a room: Huddle Room')
+  expect(within(edited).getByRole('list', { name: 'Changes' })).toHaveTextContent(
+    'Capacity: 4 → 6Amenities: Display → Display, WhiteboardDescription changed',
+  )
+  const deactivated = items.find((item) => item.textContent?.includes('deactivated a room'))!
+  expect(deactivated).toHaveTextContent('deactivated a room: Huddle Room')
+  expect(deactivated).toHaveTextContent('1 upcoming booking kept')
+  const cancelled = items.find((item) => item.textContent?.includes('cancelled a booking'))!
+  expect(cancelled).toHaveTextContent('cancelled a booking: Huddle Room, Mon 7 Dec 2026, 10:00 – 11:00')
+  const granted = items.find((item) => item.textContent?.includes('made an office administrator'))!
+  expect(granted).toHaveTextContent('Role: Employee → Office Administrator')
+  expect(granted).not.toHaveTextContent('admin_role')
+  // Never an id.
+  for (const item of items) expect(item.textContent).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/)
 })
 
 // --- What the booker sees ------------------------------------------------------------------

@@ -856,22 +856,68 @@ const ACTION_LABELS: Record<string, string> = {
   'role.revoke': 'Removed an Office Administrator',
 }
 
-/** A short note on what changed; never ids or raw fields. */
-function describeDetail(entry: AuditEntry): string | null {
+const FIELD_LABELS: Record<string, string> = {
+  name: 'Name',
+  capacity: 'Capacity',
+  description: 'Description',
+  amenities: 'Amenities',
+  role: 'Role',
+}
+const ROLE_LABELS: Record<string, string> = { admin: 'Office Administrator', employee: 'Employee' }
+
+/** A recorded change: { from, to } (backend/app/admin.py and scripts/admin_role.py). */
+function isChange(value: unknown): value is { from: unknown; to: unknown } {
+  return typeof value === 'object' && value !== null && 'from' in value && 'to' in value
+}
+
+function auditValue(field: string, value: unknown): string {
+  if (Array.isArray(value)) return value.length > 0 ? value.map((code) => amenityLabel(String(code))).join(', ') : 'none'
+  if (value === null || value === undefined || value === '') return field === 'capacity' ? 'not set' : 'none'
+  if (field === 'role') return ROLE_LABELS[String(value)] ?? String(value)
+  return String(value)
+}
+
+/**
+ * What an entry acted on, in words: the room by its current name (the room list includes
+ * inactive rooms), or a cancelled booking's room and time. Null when the API gives no name
+ * (an employee whose role changed): never an id.
+ */
+function auditTarget(entry: AuditEntry, rooms: AdminRoom[] | undefined): string | null {
+  const roomName = (id: unknown) => (typeof id === 'string' ? rooms?.find((room) => room.id === id)?.name : undefined)
   const detail = entry.detail
-  if (entry.action === 'room.create' && typeof detail.name === 'string') return detail.name
-  if (entry.action === 'room.update') {
-    const fields = Object.keys(detail)
-    return fields.length > 0 ? `Changed: ${fields.join(', ')}` : null
+  if (entry.target_type === 'room') {
+    return roomName(entry.target_id) ?? (typeof detail.name === 'string' ? detail.name : null)
   }
-  if (entry.action === 'room.deactivate' && typeof detail.upcoming_bookings === 'number') {
-    return `${detail.upcoming_bookings} upcoming booking(s) kept`
+  if (entry.target_type === 'booking') {
+    const parts: string[] = []
+    const room = roomName(detail.room_id)
+    if (room) parts.push(room)
+    if (typeof detail.start_at === 'string' && typeof detail.end_at === 'string') parts.push(when(detail.start_at, detail.end_at))
+    return parts.length > 0 ? parts.join(', ') : null
   }
   return null
 }
 
+/** Before and after for each changed field ("Capacity: 8 → 10"); a description only that it changed. */
+function auditChanges(entry: AuditEntry): string[] {
+  const notes = Object.entries(entry.detail)
+    .filter((pair): pair is [string, { from: unknown; to: unknown }] => isChange(pair[1]))
+    .map(([field, change]) =>
+      field === 'description'
+        ? 'Description changed'
+        : `${FIELD_LABELS[field] ?? field}: ${auditValue(field, change.from)} → ${auditValue(field, change.to)}`,
+    )
+  const upcoming = entry.detail.upcoming_bookings
+  if (entry.action === 'room.deactivate' && typeof upcoming === 'number') {
+    notes.push(`${upcoming} upcoming booking${upcoming === 1 ? '' : 's'} kept`)
+  }
+  return notes
+}
+
 function AuditView() {
   const audit = useAuditTrail(100)
+  // Names the rooms that entries refer to; the same list as the Rooms tab (cached).
+  const rooms = useAdminRooms()
   return (
     <Panel title="Audit trail" icon="info" flush>
       {audit.isPending ? (
@@ -883,14 +929,28 @@ function AuditView() {
       ) : (
         <ol className="divide-y divide-line">
           {audit.data.map((entry) => {
-            const detail = describeDetail(entry)
+            const target = auditTarget(entry, rooms.data)
+            const changes = auditChanges(entry)
             return (
               <li key={entry.id} className="px-4 py-3 text-sm sm:px-5">
                 <p>
                   <span className="font-semibold">{entry.actor_name ?? 'Owner (operator tool)'}</span>{' '}
                   {(ACTION_LABELS[entry.action] ?? entry.action).toLowerCase()}
-                  {detail && <span className="text-ink-secondary"> · {detail}</span>}
+                  {target && (
+                    <>
+                      : <span className="font-medium break-words">{target}</span>
+                    </>
+                  )}
                 </p>
+                {changes.length > 0 && (
+                  <ul aria-label="Changes" className="mt-0.5 text-ink-secondary">
+                    {changes.map((change) => (
+                      <li key={change} className="break-words">
+                        {change}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <p className="text-xs text-muted">
                   {formatDayShort(officeDay(entry.created_at))}, {formatTime(entry.created_at)}
                 </p>

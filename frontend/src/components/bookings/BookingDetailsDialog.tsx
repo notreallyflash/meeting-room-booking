@@ -55,7 +55,7 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
   const roomName = roomNameFor(rooms.data, full.data?.room_id ?? booking.room_id)
   const attendees = full.data ? full.data.attendee_count : booking.attendee_count
   const calendarSync = full.data?.calendar_sync
-  const calendarLabel = calendarSyncLabel(calendarSync)
+  const calendarLabel = calendarSyncLabel(calendarSync, status === 'cancelled')
 
   const ended = Date.parse(endAt) <= now
   const started = Date.parse(startAt) <= now

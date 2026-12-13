@@ -11,8 +11,8 @@ import { fromOwnBooking, type BookingSummary } from '../components/bookings/summ
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Icon } from '../components/ui/Icon'
-import { Toast } from '../components/ui/Toast'
-import { withCalendarSyncNote } from '../lib/calendarSync'
+import { Toast, type ToastTone } from '../components/ui/Toast'
+import { calendarSyncTone, withCalendarSyncNote } from '../lib/calendarSync'
 import { peopleLabel, roomNameFor } from '../lib/rooms'
 import {
   addDays,
@@ -230,7 +230,7 @@ export function MyBookingsPage() {
   const bookings = useMyBookings(scope)
   const rooms = useRooms()
   const [open, setOpen] = useState<BookingSummary | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ message: string; tone: ToastTone } | null>(null)
 
   return (
     // A single-column list reads best at this width; centred in the main area, so wide
@@ -275,7 +275,7 @@ export function MyBookingsPage() {
         ))}
       </div>
 
-      <Toast message={notice} onDismiss={() => setNotice(null)} />
+      <Toast message={notice?.message ?? null} tone={notice?.tone} onDismiss={() => setNotice(null)} />
 
       <div className="mt-6 space-y-8">
         {bookings.isPending && <LoadingList />}
@@ -319,7 +319,10 @@ export function MyBookingsPage() {
           onClose={() => setOpen(null)}
           onCancelled={(booking, calendarSync) => {
             setOpen(null)
-            setNotice(withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true))
+            setNotice({
+              message: withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true),
+              tone: calendarSyncTone(calendarSync),
+            })
           }}
         />
       )}

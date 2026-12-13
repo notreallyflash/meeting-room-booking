@@ -16,8 +16,8 @@ import { DatePicker, DateStepper, RoomButton, ViewSwitch } from '../components/s
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Icon } from '../components/ui/Icon'
-import { Toast } from '../components/ui/Toast'
-import { withCalendarSyncNote } from '../lib/calendarSync'
+import { Toast, type ToastTone } from '../components/ui/Toast'
+import { calendarSyncTone, withCalendarSyncNote } from '../lib/calendarSync'
 import {
   anchorTime,
   formatDayNoYear,
@@ -207,7 +207,7 @@ export function SchedulePage() {
 
   const [open, setOpen] = useState<Open>(null)
   const [picking, setPicking] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ message: string; tone: ToastTone } | null>(null)
 
   // Refresh the room list once for each room found gone, then say which room left. A room is
   // acted on again only after it has left the page, so a list that still names it (say, a room
@@ -226,7 +226,7 @@ export function SchedulePage() {
     const fresh = current.filter((id) => !refreshedFor.current.has(id))
     refreshedFor.current = new Set(current)
     if (fresh.length === 0) return
-    void queryClient.invalidateQueries({ queryKey: ROOMS_KEY }).then(() => setNotice(goneMessage))
+    void queryClient.invalidateQueries({ queryKey: ROOMS_KEY }).then(() => setNotice({ message: goneMessage, tone: 'success' }))
   }, [goneKey, goneMessage, queryClient])
 
   // Day view: the day is over. Week view: the whole week is over (an earlier day of the
@@ -597,7 +597,7 @@ export function SchedulePage() {
 
   const dialogs = (
     <>
-      <Toast message={notice} onDismiss={() => setNotice(null)} />
+      <Toast message={notice?.message ?? null} tone={notice?.tone} onDismiss={() => setNotice(null)} />
       {picking && rooms.data && (
         <RoomPickerDialog
           rooms={rooms.data}
@@ -628,9 +628,10 @@ export function SchedulePage() {
             // Name the room unless it is the only room on screen.
             const onlyRoom = shownRooms.length === 1 ? shownRooms[0].id : null
             const where = booking.room_id !== onlyRoom ? roomNameFor(rooms.data, booking.room_id) : undefined
-            setNotice(
-              withCalendarSyncNote(describeBooking(where ? `Booked in ${where}` : 'Booked', booking), booking.calendar_sync),
-            )
+            setNotice({
+              message: withCalendarSyncNote(describeBooking(where ? `Booked in ${where}` : 'Booked', booking), booking.calendar_sync),
+              tone: calendarSyncTone(booking.calendar_sync),
+            })
           }}
         />
       )}
@@ -659,7 +660,10 @@ export function SchedulePage() {
               { replaces: (element) => element.matches('[data-booking]'), waitMs: 1500 },
             )
             setOpen(null)
-            setNotice(withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true))
+            setNotice({
+              message: withCalendarSyncNote(describeBooking('Cancelled', booking), calendarSync, true),
+              tone: calendarSyncTone(calendarSync),
+            })
           }}
         />
       )}
