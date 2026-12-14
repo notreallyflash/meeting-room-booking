@@ -44,8 +44,7 @@ been run from 0004 on PostgreSQL 18.7, locally and on the Neon branch `rehearsal
 * The first Office Administrator is provisioned (step 12), and the three new rooms were
   created through Admin.
 * Production Brevo delivery is verified, with registration enabled only for a controlled
-  test (step 13), then switched off again. On 2026-12-14 registration was observed **on**
-  (`{"enabled":true}`); the owner is to confirm whether that is intended.
+  test (step 13), then switched off again. Registration is now temporarily **enabled** (`{"enabled":true}`, observed 2026-12-14) by the owner's decision, pending the supervisor's evaluation; the long-term onboarding policy is still open (D15).
 * Google Calendar sync is on since 2026-12-14 (section 11): health reports
   `calendar_sync: ok`.
 
@@ -107,7 +106,7 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 | `REGISTRATION_TOKEN_SECRET` | `generateValue` in render.yaml (different random value). |
 | `LOGIN_HASH_CONCURRENCY` | `2` (512 MB instance; one Argon2 check measured 3.0–3.5 s at 0.1 CPU). |
 | `LOGIN_HASH_QUEUE` | `8`, so a burst of sign-ins fails fast with 503 and a retry hint instead of queueing for about 50 s. |
-| `REGISTRATION_ENABLED` | Intended `false` until the onboarding policy is decided; Brevo delivery is verified (section 7). Observed `true` on 2026-12-14 (owner to confirm). The code's default is `false`. |
+| `REGISTRATION_ENABLED` | Currently `true` (observed 2026-12-14): left on temporarily by the owner's decision until the supervisor has evaluated Atrium. The long-term onboarding policy is open (roadmap D15). Brevo delivery is verified (section 7). The code's default is `false`. |
 | `REGISTRATION_LINK_MINUTES` | Optional, default `30` (at most `1440`): how long an emailed registration link stays valid. Not in `render.yaml`; leave unset. |
 | `MAIL_PROVIDER` | `brevo` (the code's default is `smtp`, which cannot work on Render Free: section 1). |
 | `BREVO_API_KEY` | From Brevo. Secret. |
@@ -350,7 +349,7 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
   * **Windows, for Alembic run from the laptop:** the `certifi` bundle in the
     backend's virtual environment (`certifi` is pinned in
     `backend/constraints.txt`):
-    `C:\Users\HP\meeting-room-booking\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
+    `<repository>\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
     The production migration helper (section 5) does not need it. Without it the error names
     `C:\Users\<you>\.postgresql\root.crt`.
 
@@ -461,10 +460,11 @@ helper below). Never assume a revision: the helper's `status` mode reads it.
 
 ### Migrating production
 
-Rehearsed on `rehearsal-0012`. Production is migrated **only** with the reviewed helper, kept
-outside this repository, and by the owner, following its `PRODUCTION.md` exactly:
+Rehearsed on `rehearsal-0012`. Production is migrated **only** with the reviewed helper and
+by the owner, following its `PRODUCTION.md` exactly. The helper is held outside the
+repository by the owner, in a folder named:
 
-    C:\Users\HP\atrium-neon-preflight\production-0012\
+    atrium-neon-preflight\production-0012\
 
 **Never run `alembic` by hand against Neon.** It would load `backend/.env`, could reach any
 branch, and proves nothing about the outcome. The helper takes the URL at a hidden prompt,
@@ -617,9 +617,11 @@ onboarding policy.
   deployed Render service, and the owner's account was registered, its password set and
   signed in. Registration was then set back to `false` (`{"enabled":false}` observed).
 * **Not tested in production:** reusing the link (it was refused in the local test).
-* **Intended policy:** registration stays off until the onboarding policy is decided
-  (`docs/ATRIUM_MASTER_ROADMAP.md`, D15). **Observed:** on (`{"enabled":true}`) on
-  2026-12-14; the owner is to confirm whether that is intended.
+* **Current state:** on (`{"enabled":true}`, observed 2026-12-14), left on temporarily by
+  the owner's decision until the supervisor has evaluated Atrium. While it is on, anyone who
+  reaches `/signup` can create an employee account; not having shared the address is not
+  an access control. The onboarding policy is still open (`docs/ATRIUM_MASTER_ROADMAP.md`,
+  D15).
 
 **What the app sends.** One `POST https://api.brevo.com/v3/smtp/email` per email,
 with header `api-key`. Brevo requires `htmlContent` when no template is used, so
@@ -879,8 +881,8 @@ The infrastructure already exists:
 13. **Done 2026-12-13: Brevo delivery verified** (section 7).
 
     **Status:** verified in a controlled window with `REGISTRATION_ENABLED=true`, then
-    set back to `false`. Intended to stay off until the onboarding policy is decided;
-    observed on on 2026-12-14 (section 7).
+    set back to `false`. On 2026-12-14 it was observed on again, left on temporarily by
+    the owner's decision pending the supervisor's evaluation (section 7).
 
     **Procedure:** verify Brevo delivery (section 7); only then, with approval, set
     `REGISTRATION_ENABLED=true` and test a registration end to end.
@@ -930,7 +932,7 @@ Google Calendar sync was switched on on 2026-12-14 after section 11 was worked t
   including restoring hand-deleted events and reconnecting after revoked access (evidence
   outside Git, in `atrium-rehearsal-evidence`).
 * Production uses its own Google Cloud project and Desktop OAuth client. The shared
-  calendar "Meeting Room Bookings" belongs to yellowflash22012@gmail.com. The project,
+  calendar "Meeting Room Bookings" belongs to the developer's Google account. The project,
   client and calendar are personally owned by the developer; company ownership is a
   decision for the supervisor (roadmap D17).
 * The OAuth app is **External, in Testing**, so the refresh token expires **seven days**
@@ -1021,8 +1023,8 @@ verification window (F3) and 0012 the Office Administrator role (section 12). Af
 **Creating or renewing the production token** (owner; about every seven days while the
 OAuth app is in Testing, and whenever access is revoked or `invalid_grant` appears in
 the log):
-1. Use an isolated workspace, never the rehearsal one: a detached worktree (as
-   `C:\Users\HP\atrium-gcal-prod`) with its own `backend\.venv` and a `.env` holding only
+1. Use the local production workspace, never the rehearsal one: a detached worktree
+   (the owner's is named `atrium-gcal-prod`) with its own `backend\.venv` and a `.env` holding only
    `OFFICE_TIMEZONE`, `ROOM_NAME`, `SLOT_MINUTES` and a placeholder `DATABASE_URL` that
    points nowhere. Start no backend there.
 2. Keep the Desktop client JSON outside every repository and synced folder.
