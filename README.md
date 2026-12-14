@@ -13,8 +13,8 @@ PostgreSQL database.
 As of 2026-12-13:
 
 - **Production** runs at https://meeting-room-booking-zzjb.onrender.com on Render (Free
-  plan), with a Neon PostgreSQL database and Brevo for email. It runs commit `42fc1e7`
-  (the merge of PR #3) at database schema revision `0012`. Deployments are manual;
+  plan), with a Neon PostgreSQL database and Brevo for email. It runs the application
+  of commit `42fc1e7` (the merge of PR #3) at database schema revision `0012`. Deployments are manual;
   Render Auto-Deploy is off.
 - **Rooms:** Classroom (capacity not set), Meeting Room (10), Workspace (6) and Focus
   Room (4), all active.

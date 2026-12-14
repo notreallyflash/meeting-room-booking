@@ -617,8 +617,9 @@ onboarding policy.
   deployed Render service, and the owner's account was registered, its password set and
   signed in. Registration was then set back to `false` (`{"enabled":false}` observed).
 * **Not tested in production:** reusing the link (it was refused in the local test).
-* Registration stays off until the onboarding policy is decided
-  (`docs/ATRIUM_MASTER_ROADMAP.md`, D15).
+* **Intended policy:** registration stays off until the onboarding policy is decided
+  (`docs/ATRIUM_MASTER_ROADMAP.md`, D15). **Observed:** on (`{"enabled":true}`) on
+  2026-12-14; the owner is to confirm whether that is intended.
 
 **What the app sends.** One `POST https://api.brevo.com/v3/smtp/email` per email,
 with header `api-key`. Brevo requires `htmlContent` when no template is used, so
@@ -745,7 +746,7 @@ in this order, and none may be skipped.
 The infrastructure already exists:
 * the Neon project (PostgreSQL 18.7, Frankfurt);
 * **the Render service**, `https://meeting-room-booking-zzjb.onrender.com`. It was
-  created once; since 2026-12-13 it runs `42fc1e7` (steps 10 and 11). **Do not create
+  created once; since 2026-12-13 it runs the `42fc1e7` application (steps 10 and 11). **Do not create
   another service or apply the Blueprint (`render.yaml`) again.** A second free service
   would also share the workspace's free hours (section 1).
 
@@ -793,7 +794,10 @@ The infrastructure already exists:
       `.github/workflows/ci.yml`, so the application and its frontend build are the
       same. How that deploy was started is not recorded (owner to confirm).
     * 2026-12-13: `42fc1e7`, the merge of PR #3 (frontend and docs only; no migration),
-      deployed by hand and checked (step 11). This is the version in production now.
+      deployed by hand and checked (step 11). Its application is what production runs.
+      After the Google settings were added on 2026-12-14, Render may have built `1b92120`
+      instead, which differs only in the local sign-in helper; which commit it built is
+      not recorded.
 
     Compared with the previously deployed commit `2e2b867`, this release added **no
     required variable**; `render.yaml` added only the optional `GOOGLE_*` keys, which
@@ -875,7 +879,8 @@ The infrastructure already exists:
 13. **Done 2026-12-13: Brevo delivery verified** (section 7).
 
     **Status:** verified in a controlled window with `REGISTRATION_ENABLED=true`, then
-    set back to `false`. Registration stays off until the onboarding policy is decided.
+    set back to `false`. Intended to stay off until the onboarding policy is decided;
+    observed on on 2026-12-14 (section 7).
 
     **Procedure:** verify Brevo delivery (section 7); only then, with approval, set
     `REGISTRATION_ENABLED=true` and test a registration end to end.
