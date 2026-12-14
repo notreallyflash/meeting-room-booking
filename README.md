@@ -140,6 +140,8 @@ Dockerfile, render.yaml   Hosted deployment (see DEPLOYMENT.md)
 
 The commands below are for PowerShell on Windows, which this project is developed on.
 On macOS or Linux, use `.venv/bin/python` in place of `.\.venv\Scripts\python.exe`.
+Start in a PowerShell terminal at the repository root (the folder that contains this
+README). Steps 1 to 3 run in that terminal.
 
 ### Prerequisites
 
@@ -196,6 +198,9 @@ locally, use `scripts/admin_role.py` (see
 
 ### 4. Frontend
 
+Step 3 left the first terminal in `backend`. Open a new PowerShell terminal at the
+repository root, then:
+
 ```powershell
 cd frontend
 npm ci
@@ -203,14 +208,19 @@ npm ci
 
 ### 5. Run
 
-Use two terminals:
+Open two new PowerShell terminals, both at the repository root.
+
+**Terminal 1 (backend):** the API on http://127.0.0.1:8000, with interactive docs at
+`/docs`.
 
 ```powershell
-# Terminal 1: API on http://127.0.0.1:8000 (interactive docs at /docs)
 cd backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --no-proxy-headers
+```
 
-# Terminal 2: web app on http://localhost:5173
+**Terminal 2 (frontend):** the web app on http://localhost:5173.
+
+```powershell
 cd frontend
 npm run dev
 ```
@@ -227,13 +237,20 @@ either. A development API with Google settings changes a real calendar.
 
 ### Local checks
 
+Each block below starts in a PowerShell terminal at the repository root. Use a separate
+terminal for each, or return to the root before the second.
+
+**Backend** (needs the database container; uses `booking_test` only):
+
 ```powershell
-# Backend: needs the database container; uses booking_test only
 cd backend
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\ruff.exe check .
+```
 
-# Frontend
+**Frontend:**
+
+```powershell
 cd frontend
 npm test              # Vitest
 npm run lint          # ESLint
