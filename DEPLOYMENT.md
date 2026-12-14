@@ -8,8 +8,9 @@ Browser ──HTTPS──> Render web service (Docker, one instance)
                      └──HTTPS──────────────> Brevo transactional email API
 ```
 
-One public origin (`https://<service>.onrender.com`), so the session cookie stays
-first-party: `HttpOnly; Secure; SameSite=Lax`, with no CORS needed by the browser.
+The site and the API share one public origin (`https://<service>.onrender.com`). The
+session cookie is therefore first-party (`HttpOnly; Secure; SameSite=Lax`), and the browser
+needs no CORS (cross-origin) permission.
 
 **PostgreSQL versions.** The application supports PostgreSQL 16 and newer:
 
@@ -18,34 +19,45 @@ first-party: `HttpOnly; Secure; SameSite=Lax`, with no CORS needed by the browse
 | Local development (`docker-compose.yml`, `postgres:16-alpine`) | PostgreSQL 16 |
 | Hosted (Neon, Frankfurt) | PostgreSQL 18.7 |
 
-PostgreSQL 18.7 was verified locally before anything was migrated, in a
-throwaway container: the whole Alembic chain (upgrade, downgrade to empty,
-upgrade again) and `alembic check`; every table, index, foreign key, check
-constraint, the booking exclusion constraint and the trigger; the full backend
-test suite (788 passed), including the 49 overlap and constraint tests; the
-Docker image's sign-in and booking flow; and `ssl=verify-full` connections
-(section 4). That check covered the chain as it then stood (up to 0004), which
-needed no extension. **Migrations 0005 to 0012** (0005 installs `btree_gist`, a
-trusted extension) have since been run from 0004 on PostgreSQL 18.7, locally and on the
-Neon branch `rehearsal-0012` (section 5). Use client tools (`pg_dump`, `psql`) of at
-least the server's major version: section 6.
+Before anything was migrated, PostgreSQL 18.7 was verified locally in a throwaway
+container. The check covered:
+* the whole Alembic chain (upgrade, downgrade to empty, upgrade again) and `alembic check`;
+* every table, index, foreign key, check constraint, the booking exclusion constraint and
+  the trigger;
+* the full backend test suite (788 passed), including the 49 overlap and constraint tests;
+* the Docker image's sign-in and booking flow;
+* `ssl=verify-full` connections (section 4).
 
-**Status (2026-12-13).** Neon `production` was migrated from 0004 to 0012 on
-2026-12-12 by the owner, with the reviewed helper (section 5), and the helper's `verify`
-passed. PR #1 was merged and `3a78688` deployed to Render on 2026-12-12 (section 9,
-steps 9 and 10). Production now runs `6a13f73` (deployed 2026-12-13; it adds only CI
-configuration). On 2026-12-13 the post-deploy smoke tests passed (step 11),
-registration was confirmed off, and the owner confirmed Auto-Deploy off (step 7).
-Brevo is verified locally and configured on Render, but production delivery is not
-yet tested (section 7), so registration stays off. Every step marked **VERIFY** must be
-checked on the real services before the supervisor is given the address.
+That check covered the chain as it then stood (up to 0004), which needed no extension.
+**Migrations 0005 to 0012** (0005 installs `btree_gist`, a trusted extension) have since
+been run from 0004 on PostgreSQL 18.7, locally and on the Neon branch `rehearsal-0012`
+(section 5). Use client tools (`pg_dump`, `psql`) of at least the server's major version
+(section 6).
+
+**Status (2026-12-13).**
+* Neon `production` was migrated from 0004 to 0012 on 2026-12-12 by the owner, with the
+  reviewed helper (section 5). The helper's `verify` passed.
+* PR #1 was merged and `3a78688` deployed to Render on 2026-12-12 (section 9, steps 9
+  and 10).
+* Production now runs `42fc1e7`, the merge of PR #3 (frontend and docs only; no
+  migration). It was deployed by hand on 2026-12-13 and checked (section 9, step 11).
+* The first Office Administrator is provisioned (step 12), and the three new rooms were
+  created through Admin.
+* Production Brevo delivery is verified, with registration enabled only for a controlled
+  test (step 13), then switched off again. On 2026-12-14 registration was observed **on**
+  (`{"enabled":true}`); the owner is to confirm whether that is intended.
+* Google Calendar sync is on since 2026-12-14 (section 11): health reports
+  `calendar_sync: ok`.
+
+Every step marked **VERIFY** must be checked on the real services before the supervisor
+is given the address.
 
 The Render service is at **`https://meeting-room-booking-zzjb.onrender.com`**. Render
 appended `-zzjb` to the service name, so wherever this document says
 `https://<service>.onrender.com`, use that exact address.
 
 **History: checks on 2026-12-02** (before 0012, of the code deployed then). Read-only
-checks of the public site from outside showed:
+checks of the public site, made from outside, showed:
 * `/api/v1/health/live` answers 200;
 * the security headers (HSTS, CSP) are present, and `/openapi.json` is 404;
 * registration is off;
@@ -76,7 +88,7 @@ Sourced from the providers' documentation on 2026-12-02:
 | Render **redirects HTTP to HTTPS** and terminates TLS. | `HSTS_SECONDS=31536000` adds HSTS (Render does not document adding it). |
 | Environment variables are **also passed to Docker builds as build args**. | The Dockerfile declares no `ARG`, so no secret can reach an image layer. |
 | Neon Free compute **scales to zero after 5 min** idle (cannot be disabled on Free) and resumes in a few hundred ms to a few seconds; open connections are **terminated** on suspend ([neon.com/docs/introduction/scale-to-zero](https://neon.com/docs/introduction/scale-to-zero)). | `pool_pre_ping=True` replaces dead connections transparently (tested); connect timeout 10 s. |
-| Neon Free: 1 GB storage per project, 100 CU-hours per project per month, 6 h point-in-time restore window. | Plenty for this app. Keep your own backups (section 6). |
+| Neon Free: 1 GB storage per project, 100 CU-hours (compute-unit hours) per project per month, 6 h point-in-time restore window. | Plenty for this app. Keep your own backups (section 6). |
 
 ## 2. Environment variables for Render (names only)
 
@@ -95,7 +107,7 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 | `REGISTRATION_TOKEN_SECRET` | `generateValue` in render.yaml (different random value). |
 | `LOGIN_HASH_CONCURRENCY` | `2` (512 MB instance; one Argon2 check measured 3.0–3.5 s at 0.1 CPU). |
 | `LOGIN_HASH_QUEUE` | `8`, so a burst of sign-ins fails fast with 503 and a retry hint instead of queueing for about 50 s. |
-| `REGISTRATION_ENABLED` | `false` until Brevo delivery is verified (section 7), then `true`. The code's default is also `false`. |
+| `REGISTRATION_ENABLED` | Intended `false` until the onboarding policy is decided; Brevo delivery is verified (section 7). Observed `true` on 2026-12-14 (owner to confirm). The code's default is `false`. |
 | `REGISTRATION_LINK_MINUTES` | Optional, default `30` (at most `1440`): how long an emailed registration link stays valid. Not in `render.yaml`; leave unset. |
 | `MAIL_PROVIDER` | `brevo` (the code's default is `smtp`, which cannot work on Render Free: section 1). |
 | `BREVO_API_KEY` | From Brevo. Secret. |
@@ -138,10 +150,11 @@ but never their values):
 
 ## 3. Proxy headers and client IPs (**VERIFY** before the supervisor gets access)
 
-**Why it matters.** Sign-in and registration throttling count per source IP, as
-well as per email address. Behind Render, the TCP peer the app sees is Render's
-internal proxy (a private `10.x` address), not the visitor. With the defaults,
-every visitor therefore shares one IP bucket (or a few, one per proxy node): 50
+**Why it matters.** Sign-in and registration throttling (limits on repeated attempts)
+count per source IP, as well as per email address. Behind Render, the TCP peer (the
+address that opens the connection) is Render's internal proxy (a private `10.x`
+address), not the visitor. With the defaults, every visitor therefore shares one IP
+bucket (or a few, one per proxy node): 50
 failed sign-ins or 10 registration requests from *anyone* within 15 minutes would
 make *everyone* wait. Per-account limits are unaffected.
 
@@ -259,14 +272,14 @@ These checks cost 26 failed attempts (37 if step 4's extra check is needed),
 each counted against your own address and against made-up accounts only.
 
 **Rollback.** If any step fails, or the trust assumptions above stop holding:
-remove `CLIENT_IP_HEADER` in Render's Environment and save (Render redeploys). This
-applies only once the new code has been deployed and the site is in use (section 3 is
-done after section 9, step 13). During the suspended migration and deployment window,
-section 9, step 10 applies instead: **Save only**, never a save that deploys.
-The app is back to the shared peer bucket: safe, only coarser. No database change
-is involved; throttle counters expire within 15 minutes. To roll back the code
-itself, redeploy the previous commit by hand in Render (Auto-Deploy must be off:
-section 9, step 7).
+remove `CLIENT_IP_HEADER` in Render's Environment and save (Render redeploys).
+* The app is back to the shared peer bucket: safe, only coarser.
+* No database change is involved; throttle counters expire within 15 minutes.
+* This applies while the site is deployed and in use (section 3 comes after section 9,
+  step 13). During a suspended migration and deployment window, section 9, step 10
+  applies instead: **Save only**, never a save that deploys.
+* To roll back the code itself, redeploy the previous commit by hand in Render
+  (Auto-Deploy must be off: section 9, step 7).
 
 Leave `CLIENT_IP_HEADER` out of `render.yaml` until the checks have passed; a
 test allows it there only with the value `cf-connecting-ip`.
@@ -373,21 +386,26 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
 
 ## 5. Migrating the schema on Neon to 0012 (do this only after approval)
 
-**Done on 2026-12-12:** `production` is at 0012 and the helper's `verify` passed. This
-section stays as the record of how it was done, and as the rules for any later Neon
-migration.
+**Status: done on 2026-12-12.** `production` is at 0012 and the helper's `verify` passed.
+This section is the record of how it was done, and the rules for any later Neon migration.
 
-The release target is revision **0012** (0009 `calendar_sync`, 0010 room names,
-0011 the sync verification window, 0012 Office Administrator role and audit trail;
-`docs/FULL_PRODUCT_COMPLETION_CYCLE7.md`). Cycles 4 to 6 targeted 0010; that is superseded.
-Render runs no migration (no pre-deploy command on free web services, section 1)
-and the API does not check the revision at start-up, so **migrate to 0012 before
-deploying this code**: it reads `employees.role` on every signed-in request and
-`calendar_sync` for every booking answer, so on an older schema sign-in and bookings
-fail. The code deployed before (written for 0004) is expected to keep working on 0012
-(every addition is a new table, a defaulted column or a nullable column), but that is
-untested, so the Render service stays suspended from before the migration until the new
-code is deployed.
+The release target is revision **0012**:
+* 0009: `calendar_sync`;
+* 0010: room names;
+* 0011: the sync verification window;
+* 0012: the Office Administrator role and audit trail
+  (`docs/FULL_PRODUCT_COMPLETION_CYCLE7.md`).
+
+Cycles 4 to 6 targeted 0010; that target is superseded.
+
+**Why the order matters.** Render runs no migration (no pre-deploy command on free web
+services, section 1), and the API does not check the revision at start-up. So **migrate
+to 0012 before deploying this code.** The code reads `employees.role` on every signed-in
+request and `calendar_sync` for every booking answer, so on an older schema sign-in and
+bookings fail. The code deployed before (written for 0004) is expected to keep working on
+0012, because every addition is a new table, a defaulted column or a nullable column. That
+is untested, so the Render service is kept suspended from before the migration until the
+new code is deployed.
 
 ### The Neon branches
 
@@ -418,18 +436,17 @@ and recognises it by Neon's endpoint, branch and timeline IDs; a reset or restor
 ### Starting states
 
 `production` was at `0004` and has been at `0012` since 2026-12-12 (migrated with the
-helper below). The helper migrates from 0004 **only** and stops at anything else; the other
-rows are reference and need a separate decision. Never assume a revision:
-the helper's `status` mode reads it.
+helper below). Never assume a revision: the helper's `status` mode reads it.
 
-The upgrade runs all its migrations in **one transaction** (`alembic/env.py`), so a
-failure normally changes nothing; only `status` can show that it did. In every state, **stop** if
-`server_version` is not 18.x, if `alembic_version` holds more than one row, or if
-`public` has tables that are not Atrium's.
-
-For `0004`, the helper below makes every check in its row. The other rows are reference
-only: their `alembic` commands describe what a separately reviewed procedure would run, never
-something to type against Neon.
+* The helper migrates from 0004 **only** and stops at anything else. For `0004` it makes
+  every check in that row of the table.
+* The other rows are reference only and need a separate decision. Their `alembic`
+  commands describe what a separately reviewed procedure would run, never something to
+  type against Neon.
+* The upgrade runs all its migrations in **one transaction** (`alembic/env.py`), so a
+  failure normally changes nothing; only `status` can show that it did.
+* In every state, **stop** if `server_version` is not 18.x, if `alembic_version` holds
+  more than one row, or if `public` has tables that are not Atrium's.
 
 | Starting state (read by `status`) | What to do | Stop instead if |
 |---|---|---|
@@ -503,11 +520,11 @@ SELECT count(*) FROM bookings;                               -- the count in the
 
 **Going back.** The upgrade is one transaction, so a failure normally leaves the schema as
 it was; only `status` shows whether it did. After a commit there is no automatic way back,
-and none should be tried without a decision: the only pre-migration branch is
-`backup-before-0012` (at 0004), and restoring `production` from it would lose everything
-written to `production` after that branch was made; the downgrades refuse once there
-is an administrator, an administrator's cancellation or an audit row (0012), an open
-verification window (0011) or multi-room data.
+and none should be tried without a decision:
+* The only pre-migration branch is `backup-before-0012` (at 0004). Restoring `production`
+  from it would lose everything written to `production` after that branch was made.
+* The downgrades refuse once there is an administrator, an administrator's cancellation
+  or an audit row (0012), an open verification window (0011) or multi-room data.
 
 ## 6. Copying existing demo data (optional; only after approval)
 
@@ -515,13 +532,14 @@ verification window (0011) or multi-room data.
 > already holds real bookings.** It writes to Neon. It is not a backup procedure; the
 > pre-migration branch is `backup-before-0012` (section 5, "The Neon branches").
 
-**Since 0007, bookings also reference rooms.** The local database is at 0008 and
-Neon will be at 0012: Neon has only the HQ room (named `Classroom`), so a booking in
-any other local room makes the bookings restore fail. Before copying, either create
-the same rooms (same ids) on Neon, or copy only HQ-room bookings. After the copy,
-`alembic_version` differs on purpose (local 0008, Neon 0012). The data-only dump
-names its columns, so the copied employees get `role = 'employee'` and the copied
-bookings no administrator cancellation, from the 0012 defaults.
+**Since 0007, bookings also reference rooms.** The local database is at 0008 and Neon
+is at 0012.
+* A booking in a local room that does not exist on Neon (same id) makes the bookings
+  restore fail. Before copying, either create the same rooms (same ids) on Neon, or copy
+  only HQ-room bookings.
+* After the copy, `alembic_version` differs on purpose (local 0008, Neon 0012).
+* The data-only dump names its columns, so the copied employees get `role = 'employee'`
+  and the copied bookings no administrator cancellation, from the 0012 defaults.
 
 Copy **employees, then bookings** (bookings reference employees). Do **not** copy
 `auth_sessions` (local sign-ins), `login_throttles`, or `alembic_version` (Neon
@@ -580,20 +598,28 @@ Remove-Variable neon
 The dump holds password hashes and booking descriptions: keep it out of the
 repository, cloud drives and chat.
 
-## 7. Brevo email: sender identity, link rewriting and delivery (**blocker: registration stays off until verified**)
+## 7. Brevo email: sender identity, link rewriting and delivery
 
 `REGISTRATION_ENABLED` is `false` in `render.yaml` and by default in the code.
 With it off, the registration endpoints answer 404 and the sign-up page is not
-offered. Turn it on only after every check below passes.
+offered. Turn it on only after every check below passes, and only under an agreed
+onboarding policy.
 
-**Status (2026-12-13).** Verified locally, outside production: a real email through
-the Brevo API, then registration, password setup and sign-in on an isolated test
-database, with the used link refused; that test's API key was then revoked.
-Owner-reported: a separate production key was created, Render's outbound IP ranges
-were authorised in Brevo, and the Brevo settings were saved and deployed to Render.
-**Not yet tested:** delivery through the deployed Render service with a real
-production registration. Registration stays off until that decision
-(`docs/ATRIUM_MASTER_ROADMAP.md`, D15).
+**Status (2026-12-13).**
+* **Local test (outside production):** a real email through the Brevo API, then
+  registration, password setup and sign-in on an isolated test database; reusing the
+  link was refused. That test's API key was then revoked.
+* **Production set-up (owner-reported):** a separate production key was created,
+  Render's outbound IP ranges were authorised in Brevo, and the Brevo settings were saved
+  and deployed to Render.
+* **Production test (2026-12-13, owner-reported):** `REGISTRATION_ENABLED=true` was set
+  only for a controlled test. A real registration email was delivered through the
+  deployed Render service, and the owner's account was registered, its password set and
+  signed in. Registration was then set back to `false` (`{"enabled":false}` observed).
+* **Not tested in production:** reusing the link (it was refused in the local test).
+* **Intended policy:** registration stays off until the onboarding policy is decided
+  (`docs/ATRIUM_MASTER_ROADMAP.md`, D15). **Observed:** on (`{"enabled":true}`) on
+  2026-12-14; the owner is to confirm whether that is intended.
 
 **What the app sends.** One `POST https://api.brevo.com/v3/smtp/email` per email,
 with header `api-key`. Brevo requires `htmlContent` when no template is used, so
@@ -641,7 +667,8 @@ into its own redirect.
   `#`, the link no longer works.
 
 **Mandatory test of the actual link.** Do this before enabling registration for
-anyone else.
+anyone else. In production on 2026-12-13, delivery and a real registration were verified
+(Status above); opening the same link again was checked only in the local test.
 
 1. Create the Brevo account, verify the sender address, and create an API key
    (stored only in Render's environment settings).
@@ -712,15 +739,16 @@ inbox, Brevo Free is unsuitable for this registration flow.** Keep
 
 ## 9. Order of operations
 
+**Status (2026-12-13).** Steps 1 to 13 are done (step 7 owner-verified). The list below
+is the record of this release. For a later release, the owner runs the same kind of steps
+in this order, and none may be skipped.
+
 The infrastructure already exists:
 * the Neon project (PostgreSQL 18.7, Frankfurt);
 * **the Render service**, `https://meeting-room-booking-zzjb.onrender.com`. It was
-  created once; since 2026-12-13 it runs `6a13f73` (step 10). **Do not create another
-  service or apply the Blueprint again.** A second free service would also share
-  the workspace's free hours (section 1).
-
-Steps 1 to 11 are done (status 2026-12-13; step 7 owner-verified). Each remaining step
-is run by the owner, in this order, and none may be skipped.
+  created once; since 2026-12-13 it runs the `42fc1e7` application (steps 10 and 11). **Do not create
+  another service or apply the Blueprint (`render.yaml`) again.** A second free service
+  would also share the workspace's free hours (section 1).
 
 1. **Done: release commit.** The release is on `feat/g15-calendar-sync` and pushed
    (the release commit `b04715d` and documentation commits after it).
@@ -733,39 +761,49 @@ is run by the owner, in this order, and none may be skipped.
    committed in one transaction, `VERIFICATION: PASS`).
 6. **Done: explicit approval** for the production migration, after review of the
    production helper's own read-only `status` and `preflight` output (section 5, step A).
-7. **Done: Auto-Deploy confirmed off** on the live Render service (service Settings),
-   checked by the owner in the Render dashboard on 2026-12-13 (owner-verified; no tool
-   can read this setting). `render.yaml` says `autoDeployTrigger: "off"`, but the live
-   service's own setting is what counts, and the repository cannot show it. If
-   auto-deploy were on, any future merge into `deploy/render-neon-brevo` would deploy at
-   once, before a migration or a check could run, so the setting is checked again
-   before every future merge.
+7. **Done: Auto-Deploy confirmed off** on the live Render service (service Settings).
+   The owner checked it in the Render dashboard on 2026-12-13 (owner-verified; no tool
+   can read this setting).
+   * `render.yaml` says `autoDeployTrigger: "off"`, but the live service's own setting
+     is what counts, and the repository cannot show it.
+   * With Auto-Deploy on, any merge into `deploy/render-neon-brevo` would deploy at
+     once, before a migration or a check could run. So check the setting again before
+     every future merge.
 8. **Done: `production` migrated to 0012** (2026-12-12) with the reviewed helper
    (section 5, steps 1 to 5); `verify` passed. The Render service was kept suspended
-   until the deployment in step 10, which was completed on 2026-12-12.
-9. **Done: PR #1 has already been merged** into `deploy/render-neon-brevo` (2026-12-12
-   13:47 UTC, merge `3a78688`). It was merged after step 8, while the service was still
-   suspended, because this code fails on an older schema (section 5). This step is
-   complete; there is nothing to merge again.
+   until the deployment in step 10, completed on 2026-12-12.
+9. **Done: PR #1 merged** into `deploy/render-neon-brevo` (2026-12-12 13:47 UTC, merge
+   `3a78688`). It was merged after step 8, while the service was still suspended,
+   because this code fails on an older schema (section 5). There is nothing to merge
+   again.
 10. **Done: deployed** (`3a78688`, Render deployment record: success, 2026-12-12 13:55
-    UTC). How it was done: environment variables were changed in Render → Environment
-    with **Save only**, never *Save and deploy* or *Save, rebuild and deploy*, so that no
-    save could start a build before the merge had been checked; the service was then
-    resumed and deployed by hand straight away (Manual Deploy, latest commit). Resuming
-    could briefly start the old code on the new schema, which was untested (**VERIFY**),
-    so the site was not to be used until the new deploy was live. The planned fallback,
-    had the deploy or step 11 failed, was to suspend the service again and stop.
+    UTC). How it was done:
+    * Environment variables were changed in Render → Environment with **Save only**,
+      never *Save and deploy* or *Save, rebuild and deploy*, so that no save could start
+      a build before the merge had been checked.
+    * The service was then resumed and deployed by hand straight away (Manual Deploy,
+      latest commit). Resuming could briefly start the old code on the new schema, which
+      was untested (**VERIFY**), so the site was not to be used until the new deploy was
+      live.
+    * The planned fallback, had the deploy or step 11 failed, was to suspend the service
+      again and stop.
 
-    Later deploy: on 2026-12-13 Render deployed `6a13f73` (GitHub deployment record:
-    success, 08:28 UTC), the merge of PR #2. Compared with `3a78688` it changes only
-    `.github/workflows/ci.yml`, so the application and its frontend build are the
-    same. How that deploy was started is not recorded (owner to confirm).
+    Later deploys:
+    * 2026-12-13: Render deployed `6a13f73` (GitHub deployment record: success, 08:28
+      UTC), the merge of PR #2. Compared with `3a78688` it changes only
+      `.github/workflows/ci.yml`, so the application and its frontend build are the
+      same. How that deploy was started is not recorded (owner to confirm).
+    * 2026-12-13: `42fc1e7`, the merge of PR #3 (frontend and docs only; no migration),
+      deployed by hand and checked (step 11). Its application is what production runs.
+      After the Google settings were added on 2026-12-14, Render may have built `1b92120`
+      instead, which differs only in the local sign-in helper; which commit it built is
+      not recorded.
 
     Compared with the previously deployed commit `2e2b867`, this release added **no
     required variable**; `render.yaml` added only the optional `GOOGLE_*` keys, which
     stayed unset. The procedure was to read every value first and change only what the
-    list below shows as wrong (usually only `ROOM_NAME`). The environment rules applied
-    for this release, which still hold:
+    list below shows as wrong (usually only `ROOM_NAME`). These environment rules applied
+    to this release and still hold:
     * `CORS_ORIGINS` and `APP_BASE_URL` must equal the `-zzjb` origin exactly
       (section 2).
     * `ROOM_NAME` must be `Classroom`.
@@ -773,18 +811,27 @@ is run by the owner, in this order, and none may be skipped.
     * The `GOOGLE_*` settings stay unset (section 11).
     * `CLIENT_IP_HEADER` stays unset until section 3 is verified; never set
       `FORWARDED_ALLOW_IPS` or `TRUSTED_PROXIES`.
-11. **Done: smoke tests** (2026-12-13, against `6a13f73`). A green health check proves
-    nothing about the schema (see "Health checks are not schema checks" below).
+11. **Done: smoke tests** (quick checks that the main features work after a deploy). A
+    green health check proves nothing about the schema (see "Health checks are not
+    schema checks" below).
+
+    **`42fc1e7` (2026-12-13):** health, database and registration-off observed; employee
+    and administrator checks owner-reported; no booking created.
+
+    **`6a13f73` (2026-12-13):**
     * Observed by a tool (GET only): the two health checks and
       `GET /api/v1/auth/registration` (`{"enabled":false}`) passed.
-    * 09:33 to 09:35 UTC, all 12 checks of the owner's record sheet passed, run in a
-      scripted, throwaway browser after the owner signed in by hand with an existing
+    * 09:33 to 09:35 UTC: all 12 checks of the owner's record sheet passed. They were run
+      in a scripted, throwaway browser after the owner signed in by hand with an existing
       non-admin employee account (the tool read only its role: `employee`). Observed:
-      the Day view for today and the next day (one room, Classroom, "Capacity not
-      listed"); one booking created (201, calendar sync `disabled`), listed under
-      Upcoming, opened (200, `disabled`) and cancelled (200, then listed under Past &
-      cancelled); `/admin` showed the notice and sent no Admin API request;
-      `GET /api/v1/admin/rooms` answered 403 "Office Administrators only"; sign-out.
+      * the Day view for today and the next day (one room, Classroom, "Capacity not
+        listed");
+      * one booking created (201, calendar sync `disabled`), listed under Upcoming,
+        opened (200, `disabled`) and cancelled (200, then listed under Past & cancelled);
+      * `/admin` showed the notice and sent no Admin API request;
+      * `GET /api/v1/admin/rooms` answered 403 "Office Administrators only";
+      * sign-out.
+
       No API answer was a 5xx.
     * They leave one **cancelled** booking in production, "Smoke test" (Classroom,
       2026-12-14 08:00 to 08:30), kept in history by design.
@@ -792,7 +839,7 @@ is run by the owner, in this order, and none may be skipped.
       evidence for those is CI), any `calendar_sync` write or the 0011 column, or
       `admin_audit`.
 
-    The checks, for this and every later deploy:
+    **Procedure: the checks, for this and every later deploy:**
     * `/api/v1/health/live` answers 200.
     * `/api/v1/health` reports `database: ok`. The first call after Neon has been
       idle can report `unavailable` while Neon resumes: repeat it once.
@@ -814,21 +861,35 @@ is run by the owner, in this order, and none may be skipped.
     | `connection is insecure (try using 'sslmode=require')` | `ssl=verify-full` did not reach the driver (section 4). The start-up `Database TLS:` line shows what it received. |
 
     Fix the setting; never weaken `ssl=verify-full`.
-12. **Provision the first Office Administrator** (section 12, P0 to P5): an existing
-    employee, chosen by the owner, promoted with the audited SQL. Then sign in as them,
-    open Admin, and check that the rooms, bookings, utilisation, policies and audit views
-    load, and that the audit view shows exactly one entry: "Owner (operator tool)", role
-    granted. Do not create or edit anything just to test it: every admin action is audited
-    permanently. If no account is suitable, stop (section 12): the site works without an
-    administrator.
-13. **Verify Brevo delivery** (section 7). Only then, with approval, set
+12. **Done 2026-12-13: first Office Administrator.**
+
+    **Status (owner-reported):** Faheem Hashim was promoted, and the `role.grant` audit
+    row was verified. Meeting Room 10, Workspace 6 and Focus Room 4 were then created through
+    Admin, with three `room.create` rows verified; Classroom is unchanged.
+
+    **Procedure (section 12, P0 to P5):**
+    * The owner chooses an existing employee and promotes them with the audited SQL.
+    * Sign in as them, open Admin, and check that the rooms, bookings, utilisation and
+      audit views load. The audit view must show exactly one entry: "Owner (operator
+      tool)", role granted.
+    * Do not create or edit anything just to test it: every admin action is audited
+      permanently.
+    * If no account is suitable, stop (section 12): the site works without an
+      administrator.
+13. **Done 2026-12-13: Brevo delivery verified** (section 7).
+
+    **Status:** verified in a controlled window with `REGISTRATION_ENABLED=true`, then
+    set back to `false`. Intended to stay off until the onboarding policy is decided;
+    observed on on 2026-12-14 (section 7).
+
+    **Procedure:** verify Brevo delivery (section 7); only then, with approval, set
     `REGISTRATION_ENABLED=true` and test a registration end to end.
 
 Afterwards, optionally:
 * enable `CLIENT_IP_HEADER` as in section 3;
 * rehearse the demo once from a phone and from another network (section 8).
 
-Google Calendar sync stays off until section 11 has been worked through.
+Google Calendar sync was switched on on 2026-12-14 after section 11 was worked through.
 
 **Health checks are not schema checks.**
 * `/api/v1/health/live` is liveness only. It answers 200 as soon as the process
@@ -864,6 +925,25 @@ Google Calendar sync stays off until section 11 has been worked through.
 
 ## 11. Google Calendar sync (design G1.5; optional, off by default)
 
+**Status (2026-12-14): on in production.**
+* Rehearsed on 2026-12-13 with a spare account and a throwaway calendar: R0–R8 passed,
+  including restoring hand-deleted events and reconnecting after revoked access (evidence
+  outside Git, in `atrium-rehearsal-evidence`).
+* Production uses its own Google Cloud project and Desktop OAuth client. The shared
+  calendar "Meeting Room Bookings" belongs to yellowflash22012@gmail.com. The project,
+  client and calendar are personally owned by the developer; company ownership is a
+  decision for the supervisor (roadmap D17).
+* The OAuth app is **External, in Testing**, so the refresh token expires **seven days**
+  after each sign-in. Reconnect before then (below). Personal mode is not being pursued.
+* Render has the client JSON as a Secret File and all three `GOOGLE_*` settings. The worker
+  starts and `/api/v1/health` reports `calendar_sync: ok`. The owner checked by hand that
+  a booking appeared in the calendar and was removed after cancellation; this is a manual
+  check, not automated coverage.
+* Bookings made before 2026-12-14 were not backfilled (roadmap D8).
+* Time zones: Atrium writes events in `Asia/Kuwait`; the calendar's own time zone is
+  `Asia/Riyadh`. Both are UTC+3 without daylight saving, so times agree. Change neither
+  without a decision.
+
 Off unless all three `GOOGLE_*` variables are set (section 2). The deployment target
 for this branch is schema revision **0012** on Neon: 0009 adds `calendar_sync`, which
 the code needs whether or not sync is on (booking answers read the sync state),
@@ -871,7 +951,7 @@ the code needs whether or not sync is on (booking answers read the sync state),
 verification window (F3) and 0012 the Office Administrator role (section 12). After
 0010, `ROOM_NAME` must be `Classroom` (section 2).
 
-**Before turning it on (each needs the owner's approval):**
+**Before turning it on (each needs the owner's approval; done for production on 2026-12-14):**
 
 1. **OAuth app type.** If the central calendar account belongs to a Google Workspace
    organisation, use an **Internal** OAuth app: no Google verification and no
@@ -890,8 +970,8 @@ verification window (F3) and 0012 the Office Administrator role (section 12). Af
    deleted by hand), then switch `GOOGLE_CALENDAR_ID` to the real one. With
    `GOOGLE_CALENDAR_RESTORE_DELETED=true` on the throwaway calendar only, delete an
    upcoming event by hand and check that it comes back with the same event id within
-   `GOOGLE_CALENDAR_CHECK_MINUTES` (plus a worker round). This has **not** been seen
-   against Google: it is tested only with mocked Google answers.
+   `GOOGLE_CALENDAR_CHECK_MINUTES` (plus a worker round). Seen against Google in the
+   2026-12-13 rehearsal (R6, R6b).
 
 **How it behaves on Render Free and Neon Free:**
 
@@ -938,10 +1018,24 @@ verification window (F3) and 0012 the Office Administrator role (section 12). Af
   the worker polls the database every ~15 s anyway, so Neon does not sleep while sync
   is enabled; with sync off there is no worker and no count.
 
-**If the refresh token stops working** (revoked, expired, or `invalid_grant` in the
-log): reconnect with `scripts/google_connect.py`, update the variable, redeploy,
-then retry the affected bookings ("Try again" on each; the bulk
-`scripts/calendar_sync_retry.py --all-failed` is local-only in this version).
+**Creating or renewing the production token** (owner; about every seven days while the
+OAuth app is in Testing, and whenever access is revoked or `invalid_grant` appears in
+the log):
+1. Use an isolated workspace, never the rehearsal one: a detached worktree (as
+   `C:\Users\HP\atrium-gcal-prod`) with its own `backend\.venv` and a `.env` holding only
+   `OFFICE_TIMEZONE`, `ROOM_NAME`, `SLOT_MINUTES` and a placeholder `DATABASE_URL` that
+   points nowhere. Start no backend there.
+2. Keep the Desktop client JSON outside every repository and synced folder.
+3. In your own PowerShell window, with no `GOOGLE_*` variable set, run
+   `scripts/google_connect.py --account <account> --calendar-id <ID> --client-file <path>`,
+   sign in, and type `yes` only if the account is right. The token goes into that
+   workspace's `.env` and is never printed.
+4. Copy the new token into Render's `GOOGLE_OAUTH_REFRESH_TOKEN` by hand (never into chat
+   or a file) and redeploy. Check that health reports `calendar_sync: ok`.
+5. Press "Try again" on any booking whose sync failed (the bulk
+   `scripts/calendar_sync_retry.py --all-failed` is local-only in this version).
+6. Delete the workspace's `.env` and the local client file, or keep the client file
+   offline. Do not revoke the token now in Render.
 
 ## 12. Office Administrators (migration 0012)
 
@@ -981,6 +1075,8 @@ signed in at least once as an ordinary employee.
   ```
 
 * *Neon (production): the owner runs P0 to P5, after approval, at section 9, step 12.*
+  Status: done for the first administrator on 2026-12-13 (section 9, step 12). The same
+  steps apply to every later administrator.
 
 **P0. Choose the account (no SQL).** One named, real person who will act as Office
 Administrator, with an active account and a password that only they know. Never a demo,
@@ -1061,8 +1157,8 @@ ORDER BY created_at;
 
 **P5. Verify in the application.** The role is read on every request, so the person only
 reloads the page; no new sign-in is needed. The **Admin** tab appears and
-`GET /api/v1/me` returns `"role": "admin"`. Rooms, Bookings, Utilisation, Policies and
-Audit load; Audit shows the grant from P3. Do not create or edit anything just to test it.
+`GET /api/v1/auth/me` returns `"role": "admin"`. All bookings, Rooms, Utilisation and
+Audit trail load (policies are API-only: `GET /api/v1/admin/policies`); Audit shows the grant from P3. Do not create or edit anything just to test it.
 Another employee still sees the notice on `/admin`, and the Admin API answers 403.
 
 **If P3 is interrupted or fails:**
@@ -1077,12 +1173,13 @@ Another employee still sees the notice on `/admin`, and the Admin API answers 40
 | It was run on the wrong branch | `production` is unchanged | Run P1 to P4 on `production`. On the other branch, run the revoke there: the backup branch `backup-before-0012` must not keep the change; on `rehearsal-0012` it may stay |
 
 **If no account is suitable**, stop. Never insert an employee or a password hash by hand,
-promote a demo or shared account, enable registration before Brevo is verified (section
-7), or reset a password with an unreviewed script. The site works without an
-administrator; only the Admin tab goes unused. Either wait for section 9, step 13: the
-person registers through the app as an ordinary employee with their own password, and then
-P0 to P5 follow. Or have a separate owner-run procedure for creating an account or resetting
-a password written and reviewed first, like the migration helper.
+promote a demo or shared account, enable registration before Brevo is verified and the
+onboarding policy is decided (section 7), or reset a password with an unreviewed script. The site works without
+an administrator; only the Admin tab goes unused. Then choose one of two ways:
+* Wait until registration is opened under that policy: the person registers through the
+  app as an ordinary employee with their own password, and then P0 to P5 follow.
+* Have a separate owner-run procedure for creating an account or resetting a password
+  written and reviewed first, like the migration helper.
 
 To revoke (expect "INSERT 0 1" again; it also works for a deactivated account):
 

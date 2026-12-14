@@ -1,5 +1,8 @@
 # Atrium release handoff (cycle 5)
 
+> **Historical record.** Kept as written on 2026-12-09. The current state, decisions and
+> release history are in `docs/ATRIUM_MASTER_ROADMAP.md` and `DEPLOYMENT.md`.
+
 Prepared 2026-12-09 for the pilot showcase on Thursday 2026-12-10. **This is a handoff
 for review, not a deployment record.** Nothing in this cycle was staged, committed,
 pushed, deployed or migrated; no real `.env`, Neon, Render, Brevo or Google service was

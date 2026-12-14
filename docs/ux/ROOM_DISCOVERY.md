@@ -1,6 +1,8 @@
 # Room Discovery: approved product decisions
 
-Status: **approved in principle, not implemented** (2026-12-12). This records the decisions
+Status: **cancelled** by the owner on 2026-12-13 (production has four rooms; see
+`docs/ATRIUM_MASTER_ROADMAP.md`, section 4.3). Kept as a record only. Earlier status:
+approved in principle, not implemented (2026-12-12). This records the decisions
 and constraints that the implementation must follow. The full proposal, with wireframes,
 the state table, the component breakdown, edge cases and the test strategy, is kept with the
 UX audit material (`atrium-ux-baseline/2026-12-12-room-discovery/PROPOSAL.md`). Where the
