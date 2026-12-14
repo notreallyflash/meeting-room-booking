@@ -1,14 +1,42 @@
-# Meeting Room Booking
+# Atrium (Meeting Room Booking)
 
-Internal meeting-room booking system for one office: room schedules for several rooms,
-bookings, an Office Administrator area with an audit trail, and optional Google
-Calendar sync.
-React (Vite, TypeScript) frontend, FastAPI backend, PostgreSQL database.
+Atrium is the meeting-room booking system for one office. Employees sign in, see each
+room's schedule, and book or cancel time. Office Administrators also manage rooms, see
+and cancel any booking, view room utilisation, and review an audit trail of every
+administrative change. Google Calendar sync is available as an option.
 
-**Status:** the multi-room application (migration head 0012) is deployed to
-production (`42fc1e7`, 2026-12-13), with its first Office Administrator and four rooms.
-Registration and Google Calendar sync are off by decision. Remaining work and open
-decisions are tracked in `docs/ATRIUM_MASTER_ROADMAP.md` (Find a Room was cancelled).
+It is a web application: a React frontend (Vite, TypeScript), a FastAPI backend and a
+PostgreSQL database.
+
+## Current state
+
+As of 2026-12-13:
+
+- **Production** runs at https://meeting-room-booking-zzjb.onrender.com on Render (Free
+  plan), with a Neon PostgreSQL database and Brevo for email. It runs commit `42fc1e7`
+  (the merge of PR #3) at database schema revision `0012`. Deployments are manual;
+  Render Auto-Deploy is off.
+- **Rooms:** Classroom (capacity not set), Meeting Room (10), Workspace (6) and Focus
+  Room (4), all active.
+- **Administrator:** the first Office Administrator is Faheem Hashim (the project
+  owner), promoted with the audited SQL procedure in DEPLOYMENT.md, section 12.
+- **Self-registration** works in production (Brevo email was verified in a controlled
+  test). It is meant to stay off until the owner decides how employees are onboarded, but
+  was found switched on on 2026-12-14; the owner is to confirm.
+- **Google Calendar sync** is on (since 2026-12-14): each booking appears in the shared
+  "Meeting Room Bookings" calendar and is removed when cancelled. The Google sign-in
+  must be renewed about every seven days for now (see DEPLOYMENT.md, section 11).
+- **Not built:** Find a Room was cancelled, as there are only four rooms. Editing or
+  rescheduling a booking is a future idea.
+
+Further reading:
+
+- **DEPLOYMENT.md**: how production is deployed, configured and administered.
+- **`docs/ATRIUM_MASTER_ROADMAP.md`**: the authoritative record of status, decisions and
+  future plans.
+
+The rest of this README is for developers: local setup, the API, settings, and the
+requirements for hosting Atrium on a server you manage yourself.
 
 ## Prerequisites
 
@@ -24,7 +52,7 @@ Run from the project root, in PowerShell.
 # 1. Configuration
 Copy-Item .env.example .env
 # Then add a random login-throttle key to .env (see Login protection). This prints
-# a new value for you to paste in as LOGIN_THROTTLE_HASH_SECRET=...:
+# a value to paste in as LOGIN_THROTTLE_HASH_SECRET=...:
 py -3.13 -c "import secrets; print(secrets.token_urlsafe(48))"
 
 # 2. Database
@@ -61,9 +89,9 @@ The web app forwards `/api` requests to the API, so open http://localhost:5173.
 
 ## Test employees
 
-Unless self-service registration is switched on (see Registration, off by default),
-there is no sign-up screen. Test employees are created with a seed script, which is
-safe to run repeatedly: employees that already exist are left unchanged.
+Self-service registration is off by default (see Registration), so there is no sign-up
+screen. Create test employees with the seed script instead. It is safe to run
+repeatedly: employees that already exist are left unchanged.
 
 ```powershell
 cd backend
@@ -126,8 +154,9 @@ Notes:
   `127.x.x.x` or `[::1]`. Keep it `true` everywhere else.
 - To require a signed-in employee on a new route, add a parameter of type
   `CurrentEmployee` (from `app.auth.dependencies`).
-- Cross-site request forgery: every `POST`, `PUT`, `PATCH` and `DELETE` that carries an
-  `Origin` header is refused with `403` unless that origin is listed in `CORS_ORIGINS`
+- Cross-site request forgery (another website making changes using a signed-in
+  employee's cookie): every `POST`, `PUT`, `PATCH` and `DELETE` that carries an
+  `Origin` header (the site the request came from) is refused with `403` unless that origin is listed in `CORS_ORIGINS`
   (`Origin: null` is always refused). This check, not CORS, is the protection: CORS only
   stops a foreign page from reading a response. Requests without `Origin` (curl, scripts)
   are allowed, because they cannot carry a browser's session cookie by accident.
@@ -180,13 +209,14 @@ technical safeguards, not approved policy; change them in `.env` (restart the AP
   addresses, so it does not identify who caused the lockout. In rare cases a login
   refund in the same window causes a second warning with the same key and window.
 - Counters are stored in PostgreSQL (`login_throttles`), so they are shared by every
-  API process and instance that uses the same database. Only HMAC-SHA256 values of
-  the address and email are stored (keyed with `LOGIN_THROTTLE_HASH_SECRET`). Expired
-  counters are deleted during later login requests: each login attempt also removes
-  up to 100 counters whose window has passed, so no single request does unbounded
-  cleanup work. There is no scheduled cleanup task, so expired rows remain until later
-  login attempts remove them. A refund for a successful login only
-  touches the counter window it was charged in, never a newer one.
+  API process and instance that uses the same database. Only HMAC-SHA256 values (keyed,
+  one-way fingerprints) of the address and email are stored, keyed with
+  `LOGIN_THROTTLE_HASH_SECRET`.
+- There is no scheduled cleanup task. Instead, each login attempt also deletes up to
+  100 counters whose window has passed, so no single request does unbounded cleanup
+  work; expired rows remain until later attempts remove them.
+- A refund for a successful login only touches the counter window it was charged in,
+  never a newer one.
 - The password-check limit is per process: with N worker processes, up to
   N × `LOGIN_HASH_CONCURRENCY` checks can run in total. Beyond the queue, login answers
   `503` with `Retry-After: 1`. Each check uses about 64 MiB, so size this to the host.
@@ -200,10 +230,9 @@ and the seed script do not need it). Use at least 32 random characters, for exam
 the rest of `.env`, and never print or log it. Every API process and instance that
 shares the database must use the same value, or each would keep its own counters and
 the limits would not add up. Changing it (for example after a leak) is safe: existing
-counters stop matching, so everyone starts again from zero. The old rows are no longer
-used and are deleted by later login attempts once their window has passed (there
-is no scheduled cleanup task). The only effect is that anyone currently throttled is
-released early.
+counters stop matching, so everyone starts again from zero, and anyone currently
+throttled is released early. The old rows are no longer used and are deleted by later
+login attempts once their window has passed, as described above.
 
 **Source address and proxies.** By default the address of the direct connection is used
 and `X-Forwarded-For` is ignored, because any client can send that header. Behind a
@@ -513,9 +542,12 @@ given; for rows written outside the API, `bookings.room_id` defaults to the HQ r
 
 ## Google Calendar
 
-Optional (design G1.5: stored sync state with automatic retries; the fuller designs G2
-and G3 are in `docs/V2_SPEC.md`, B.5). The three settings under Google Calendar settings
-decide whether it runs:
+Optional. When on, each confirmed booking gets a matching event in one shared Google
+calendar. It is **on in production** since 2026-12-14 (DEPLOYMENT.md, section 11).
+
+This is design G1.5: sync state is stored in the database and failed attempts are
+retried automatically. The fuller designs G2 and G3 are in `docs/V2_SPEC.md`, B.5.
+Three settings (listed under Google Calendar settings) decide whether it runs:
 
 | Settings in `.env` | Result |
 |---|---|
@@ -549,7 +581,7 @@ Names only; the values live in the local `.env`, which Git ignores. Never commit
 | `GOOGLE_OAUTH_REFRESH_TOKEN` | A secret. Written to `.env` by `scripts/google_connect.py` |
 | `GOOGLE_CALENDAR_VERIFY_MINUTES` | Optional, default `15`. After a create whose outcome is unknown, how long a cancelled booking's deletion is checked again for an event Google committed late (F3; a heuristic, not a guarantee: Google documents no maximum delay) |
 | `GOOGLE_CALENDAR_CHECK_MINUTES` | Optional, default `60`, `0` = never. How often each upcoming synced event is checked for having been deleted by hand (F2) |
-| `GOOGLE_CALENDAR_RESTORE_DELETED` | Optional, default `false`. `true` restores an event deleted by hand under its own id; `false` marks the booking's sync failed instead. Tested with mocked Google answers only; rehearse on a throwaway calendar first |
+| `GOOGLE_CALENDAR_RESTORE_DELETED` | Optional, default `false`. `true` restores an event deleted by hand under its own id; `false` marks the booking's sync failed instead. Tested with mocked Google answers, and seen against Google in the 2026-12-13 rehearsal; rehearse on a throwaway calendar first |
 
 With all three set, the API also refuses to start if the client file is inside the
 repository or cannot be used. Its startup log says
@@ -569,8 +601,7 @@ image.
 The script opens Google sign-in in the browser and asks for one scope,
 `calendar.events.owned` (events on calendars the account owns, nothing else). It then
 checks the token and the calendar, and writes the three settings into `.env` in one
-atomic step. The script's docstring
-describes every step and check.
+atomic step. The script's docstring describes every step and check.
 
 ### Booking and cancelling
 
@@ -652,8 +683,8 @@ Google read each. An event deleted in Google Calendar (F2):
 
 An event id now holding another booking's event is marked failed, never overwritten. A
 cancellation or a manual retry during a check always wins over the check's result.
-Restoring is tested with mocked Google answers only and has not been seen against the
-real API: rehearse it on a throwaway calendar before turning it on.
+Restoring is tested with mocked Google answers and was seen against the real API in the
+2026-12-13 rehearsal on a throwaway calendar; rehearse it there before turning it on.
 
 ### When sync fails
 
@@ -690,10 +721,10 @@ Known limits of this design:
 
 - **Duplicates:** idempotency is best effort; a duplicate event cannot be ruled out
   completely.
-- **Events deleted by hand** in Google Calendar are restored under the same id only
-  with `GOOGLE_CALENDAR_RESTORE_DELETED=true`; with the default `false` the booking's
-  sync is marked failed and health reports `degraded` (see "Events deleted by hand"
-  above). Restoring is tested with mocked Google answers only.
+- **Events deleted by hand** in Google Calendar are restored only with
+  `GOOGLE_CALENDAR_RESTORE_DELETED=true` (mocked tests, and seen against Google in the
+  2026-12-13 rehearsal); by default the booking's sync is marked failed (see "Events deleted by hand"
+  above).
 - **Renaming a room** does not update existing events; each keeps the old location
   until it is retried.
 
@@ -734,9 +765,10 @@ Known limits of this design:
 - **Neon fingerprints:** `scripts/migrate_neon.py` and its fingerprint describe the 0004
   schema only, and are not used for 0009 or later: Neon is migrated to 0012 with Alembic
   directly (DEPLOYMENT.md, section 5).
-- **Production direction (not configured yet):** the refresh token goes in a protected
-  Render environment variable, and the OAuth client JSON in a Render Secret File (whose
-  path is `GOOGLE_OAUTH_CLIENT_FILE`). The token is not stored in the database.
+- **In production (on since 2026-12-14):** the refresh token is in a
+  protected Render environment variable, and the OAuth client JSON in a Render Secret
+  File (whose path is `GOOGLE_OAUTH_CLIENT_FILE`). The token is not stored in the
+  database.
 
 ### Migration 0010 (room names)
 
@@ -750,9 +782,10 @@ Known limits of this design:
   skipped. A room already renamed by an admin to something else is left as it is. It
   refuses, changing nothing, if a new name is already taken by another room, or if
   the HQ room is missing.
-- **Pending:** `...0004` Huddle Room is **not** renamed. Focus Room (quiet work and
-  private calls) needs evidence that the room is physically suitable (enclosure,
-  separation from noisy areas); none is recorded in the project.
+- **Not renamed by 0010:** `...0004` Huddle Room. When this migration was written, the
+  name Focus Room (quiet work and private calls) needed evidence that the room is
+  physically suitable (enclosure, separation from noisy areas), and none was recorded
+  in the project.
 - Downgrade restores the old names (the 0006 to 0008 downgrade guards compare the HQ
   room with its original name), refusing if an old name was taken meanwhile.
 - `scripts/seed_demo_rooms.py` still targets only the local development database
@@ -766,16 +799,23 @@ Known limits of this design:
 
 ## Office Administrators
 
-Two roles: Employee (everyone; registration always makes one) and Office
-Administrator. Administrators get an **Admin** tab (`/admin`) with all bookings of all
-employees (filters by date, room, status and text), cancelling on someone's behalf
-with a reason the booker sees ("Cancelled by the office"), room creation and editing
-(name, capacity, description, amenities), deactivation and reactivation, utilisation
-per room over office hours, and the audit trail. Employees never see the tab; opening
-`/admin` shows them a notice, and the API answers them `403` whatever they send.
+There are two roles: Employee (everyone; registration always creates one) and Office
+Administrator. Administrators get an **Admin** tab (`/admin`) with:
 
-API, all under `/api/v1/admin`, all requiring an administrator (`401` signed out,
-`403` employee), every change audited in the same transaction:
+- all bookings of all employees, filtered by date, room, status and text;
+- cancelling on someone's behalf, with a reason the booker sees ("Cancelled by the
+  office");
+- creating and editing rooms (name, capacity, description, amenities), and
+  deactivating and reactivating them;
+- utilisation per room over office hours;
+- the audit trail.
+
+Employees never see the tab. Opening `/admin` shows them a notice, and the API answers
+them `403` whatever they send.
+
+The admin API is under `/api/v1/admin`. Every endpoint requires an administrator (`401`
+when signed out, `403` for an employee), and every change is audited in the same
+transaction (it is saved together with its audit record, or not at all):
 
 | Method and path | What it does |
 |---|---|
@@ -790,9 +830,13 @@ API, all under `/api/v1/admin`, all requiring an administrator (`401` signed out
 | `GET /policies` | The booking rules in force, read-only (they are environment variables) |
 
 `GET /api/v1/auth/me` includes `role` (`employee` or `admin`); the web app uses it only
-to decide what to show. Granting and revoking the role: `scripts/admin_role.py`
-locally (dry run unless `--apply`; one account by exact email; role and audit row in one
-transaction), and on Neon the owner-run SQL in DEPLOYMENT.md, section 12.
+to decide what to show.
+
+To grant or revoke the role:
+
+- locally, use `scripts/admin_role.py` (dry run unless `--apply`; one account by exact
+  email; role and audit row in one transaction);
+- on Neon, the owner runs the SQL in DEPLOYMENT.md, section 12.
 
 ## Tests and checks
 
@@ -916,6 +960,9 @@ separate policy limit, and when both are set the stricter one applies.
 
 ## Database migrations
 
+Changes to the database structure are made with Alembic migrations: numbered scripts
+that upgrade (or downgrade) the schema one revision at a time.
+
 ```powershell
 cd backend
 .\.venv\Scripts\alembic.exe upgrade head      # apply all migrations
@@ -949,12 +996,12 @@ The downgrades of `0006` to `0008` refuse, changing nothing, when they would los
 
 ## Production deployment checklist
 
-> **These are requirements for running the API on a server you manage yourself.** The
-> hosted deployment this project uses (Render, Neon and Brevo, built from this
-> repository's `Dockerfile` and `render.yaml`) is described in **DEPLOYMENT.md**, which
-> takes precedence for it. Its order of operations is in section 9, and its proxy
-> settings (`--proxy-headers` with no trusted remote proxy) are in section 3. For any
-> other host, each item below must be configured and checked in that environment.
+> **These are requirements for running the API on a server you manage yourself.**
+> Production (Render, Neon and Brevo, built from this repository's `Dockerfile` and
+> `render.yaml`) follows **DEPLOYMENT.md** instead, which takes precedence for it: its
+> order of operations is in section 9, and its proxy settings (`--proxy-headers` with no
+> trusted remote proxy) are in section 3. On any other host, configure and check each
+> item below in that environment.
 
 ### Settings
 
@@ -1043,6 +1090,9 @@ separate test database, never against production.)
 
 ### 3. HTTPS and HSTS
 
+HSTS (HTTP Strict Transport Security) is a response header that tells browsers to use
+only HTTPS for the site from then on.
+
 - TLS terminates at the reverse proxy. Redirect every `http://` request to `https://` there.
 - Add `Strict-Transport-Security` at the proxy only after HTTPS is confirmed working for the
   site, starting with a short `max-age` (for example `300`) and raising it to a year
@@ -1057,10 +1107,12 @@ The API already sends `X-Content-Type-Options: nosniff`, `Cache-Control: no-stor
 `Content-Security-Policy: frame-ancestors 'none'` on its normal and handled error
 responses, but not on a 500 caused by an unhandled exception (see Tests and checks).
 To cover every API response, have the reverse proxy add those three headers to the
-API's responses too (for nginx, `add_header ... always;` so they also apply to
-error status codes). The server that
-delivers the built frontend (`npm run build`, then the files in `frontend/dist`) must
-add its own headers:
+API's responses too (for nginx, `add_header ... always;` so they also apply to error
+status codes).
+
+The server that delivers the built frontend (`npm run build`, then the files in
+`frontend/dist`) must add its own headers. The Content Security Policy (CSP) tells the
+browser which sources the page may load scripts, styles and other content from:
 
 | Header | Value |
 |---|---|
