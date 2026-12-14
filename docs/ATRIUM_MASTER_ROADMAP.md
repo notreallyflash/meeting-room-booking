@@ -3,7 +3,8 @@
 **Status of this document:** the authoritative record of Atrium's product scope,
 decisions, current state and remaining work. Created 2026-12-12; last updated 2026-12-14
 for the production release of `42fc1e7`, the initial production setup and Google Calendar
-going live. Procedures and
+going live, and for the README restructure (technical detail moved to
+`docs/REFERENCE.md`). Procedures and
 detailed evidence stay in the records listed in section 12.4.
 
 **Keeping it true:** update it in the same change as any work that alters a status, a
@@ -150,7 +151,7 @@ Each decision is listed with its date and source. Anything not listed here or in
 | R5 | **Focus Room** reuses the former **Huddle Room**'s capacity (**4**) and amenities (**display, whiteboard**). "Small quiet room for focused individual work and private calls." | Owner choice 2026-12-12 |
 | R6 | Rooms are created **through the Office Administrator interface** (`POST /api/v1/admin/rooms`), which writes an audit row, **not** by a room-seeding migration. A migration would also insert rooms into production at the next Neon migration, without an audit row | Owner choice 2026-12-12 |
 | R7 | Amenities are a fixed whitelist of five codes: `display`, `video_conferencing`, `whiteboard`, `speakerphone`, `wheelchair_access`. Changing it needs a migration | V2_SPEC B.10 #2; `app/rooms.py` |
-| R8 | Rooms are ordered by name, ignoring case (Classroom, Focus Room, Meeting Room, Workspace). No custom order unless decided | README "Rooms" |
+| R8 | Rooms are ordered by name, ignoring case (Classroom, Focus Room, Meeting Room, Workspace). No custom order unless decided | `docs/REFERENCE.md` "Rooms" |
 | R9 | Deactivating a room never cancels or moves its bookings; the HQ room cannot be deactivated | Cycle 7 |
 | R10 | Lowering a room's capacity applies to new bookings only; existing bookings are never edited. (V2_SPEC B.10 #3 also recommended a warning about future bookings above the new capacity; it was not built) | Code `app/admin.py:134` |
 
@@ -158,14 +159,14 @@ Each decision is listed with its date and source. Anything not listed here or in
 
 | # | Decision | Source |
 |---|---|---|
-| B1 | A booking covers `[start, end)`; back-to-back bookings are allowed | README |
+| B1 | A booking covers `[start, end)`; back-to-back bookings are allowed | `docs/REFERENCE.md` |
 | B2 | Overlap is prevented per room by the exclusion constraint `ex_bookings_room_no_overlap`; one employee **may** hold overlapping bookings in different rooms | V2_SPEC B.10 #5 |
-| B3 | Always enforced: no start in the past; start and end on `SLOT_MINUTES` (30) boundaries; technical maximum `MAX_BOOKING_DURATION_HOURS` (8) | README |
-| B4 | Company policies (office hours, working days, maximum length, advance limit) are **unconfirmed** and not enforced while unset. They stay environment variables, shown to admins read-only | README "Booking policies awaiting confirmation" |
+| B3 | Always enforced: no start in the past; start and end on `SLOT_MINUTES` (30) boundaries; technical maximum `MAX_BOOKING_DURATION_HOURS` (8) | `docs/REFERENCE.md` |
+| B4 | Company policies (office hours, working days, maximum length, advance limit) are **unconfirmed** and not enforced while unset. They stay environment variables, shown to admins read-only | `docs/REFERENCE.md` "Booking policies awaiting confirmation" |
 | B5 | `attendee_count` is optional, 1 to the room's capacity; refused while the capacity is unknown. Historical bookings keep NULL; nothing is backfilled | V2_SPEC B.1 |
-| B6 | Cancellation sets `status = cancelled`; rows are never deleted; an ended booking cannot be cancelled | README |
+| B6 | Cancellation sets `status = cancelled`; rows are never deleted; an ended booking cannot be cancelled | `docs/REFERENCE.md` |
 | B7 | **Editing or rescheduling is not part of V2.** Moving a booking to another room and editing its title, attendee count or privacy were deferred (V2_SPEC B.1, B.7); Quick Extend (end time only, Slice 4) was never built. The path stays cancel and rebook. **Accepted 2026-12-13 as a future enhancement for planning and design** (workstream H, section 11.1); **not approved for implementation; no delivery date** (D3). The room-move rules in V2_SPEC B.1 "Changing a booking" (one endpoint, lock order, capacity check, calendar revision) are inputs to that design | V2_SPEC B.1, B.7; UX audit P9; owner decision 2026-12-13 |
-| B8 | Other employees see a booking's title, time and booker's name; never the booker's email or the description | README "Availability" |
+| B8 | Other employees see a booking's title, time and booker's name; never the booker's email or the description | `docs/REFERENCE.md` "Availability" |
 
 ### 4.3 Find a Room (Room Discovery): approved 2026-12-12, **cancelled 2026-12-13**
 
@@ -226,7 +227,7 @@ them F1 to F9 (C15).
 
 | # | Decision | Source |
 |---|---|---|
-| GC1 | Real Google Calendar rehearsals use a **separate, spare Google account** (done: the 2026-12-13 rehearsal used one; production uses its own Cloud project and the calendar of the developer's Google account); the owner's **primary Google account is never used for testing**. The owner confirms the account and rehearsal calendar before any real Google action (phase 5, step 1) | Historical project context (section 17); restated by the owner 2026-12-13; consistent with README "Live testing uses a dedicated test account and calendar only" |
+| GC1 | Real Google Calendar rehearsals use a **separate, spare Google account** (done: the 2026-12-13 rehearsal used one; production uses its own Cloud project and the calendar of the developer's Google account); the owner's **primary Google account is never used for testing**. The owner confirms the account and rehearsal calendar before any real Google action (phase 5, step 1) | Historical project context (section 17); restated by the owner 2026-12-13; consistent with `docs/REFERENCE.md` "Live testing uses a dedicated test account and calendar only" |
 
 ## 5. Complete feature inventory
 
@@ -358,7 +359,7 @@ exists:
 | S6 | Role protection (`CurrentAdmin`), role read on every request, no request field can set a role | Implemented | Code; Local tests (CI) |
 | S7 | Admin changes and their audit row in one transaction; a failed audit undoes the change | Implemented | Local tests (CI) |
 | S8 | Origin check on state-changing requests; 64 KiB body limit; security headers (CSP frame-ancestors, nosniff, no-store, HSTS in production); trusted client IP only via `cf-connecting-ip` after verification | Implemented; `CLIENT_IP_HEADER` unset in production until DEPLOYMENT §3 checks pass | Code; Local tests |
-| S9 | **Audit append-only is enforced only against the application.** The table owner can TRUNCATE `admin_audit` or drop its trigger. Production very probably runs the API as the Neon owner role. README's two-role grant table predates rooms, sync and audit and is stale | Proposed, not approved: separate migration-owner and application roles with minimal grants | Code (0012 docstring); README |
+| S9 | **Audit append-only is enforced only against the application.** The table owner can TRUNCATE `admin_audit` or drop its trigger. Production very probably runs the API as the Neon owner role. The two-role grant table in `docs/REFERENCE.md` (formerly in the README) predates rooms, sync and audit and is stale | Proposed, not approved: separate migration-owner and application roles with minimal grants | Code (0012 docstring); `docs/REFERENCE.md` |
 | S10 | Secrets: never in the repository, chat or logs; `.env` contents never read in development sessions; generated secrets in Render; Google client file kept outside the repository | Implemented as practice and start-up checks | Code; process rule |
 | S11 | Start-up refuses: insecure `DATABASE_URL`, partial `GOOGLE_*`, registration without its mail settings, `SESSION_COOKIE_SECURE=false` with non-loopback origins | Implemented | Code; Local tests |
 | S12 | Operational limits: Neon and production steps are owner-run only; operator scripts refuse non-local databases; the API does not check the schema revision at start-up (health checks are not schema checks) | Recorded constraint | Code; DEPLOYMENT §9 |
@@ -478,7 +479,7 @@ superseded by this document and DEPLOYMENT.md.
 | C6 | Cycle 7/8B record 1530 backend and 354 frontend tests | Superseded by the counts in section 5; the one-test difference between CI (1533) and local (1532 + 1 skipped) is the Windows-only skip |
 | C7 | README header described "the single HQ meeting room" and "Phase 2" | Fixed in `c10290c` |
 | C8 | README "Known limits" said events deleted by hand are not recreated, contradicting its F2 section | Fixed in `c10290c` (section 7.1 is correct) |
-| C9 | README database-role grant table lists only V1 tables | Stale; part of S9 |
+| C9 | README database-role grant table (now in `docs/REFERENCE.md`) lists only V1 tables | Stale; part of S9 |
 | C10 | V2_SPEC says local Docker moved to PostgreSQL 18; `docker-compose.yml` is `postgres:16-alpine` | Compose is 16; CI covers 16 and 18.7; native local is 18.7. Open (D12) |
 | C11 | `scripts/seed_neon.py` says employees have no role column | Stale since 0012; the script is frozen by decision (not to be modified without approval) |
 | C12 | "My Bookings: upcoming, past and cancelled" | Implemented as two views, cancelled inside "Past & cancelled"; accepted as meeting the requirement |
@@ -505,7 +506,7 @@ None of these is a requirement. Each needs an explicit owner decision before wor
 | Live room kiosk | V2_SPEC B.10 #14 | Deferred (recommended) |
 | Recurring bookings, QR check-in, no-show release, watchlists, personal iCal feeds, maintenance workflows | V2_SPEC B.7 | Out of scope |
 | Room-level opening hours, editing policies in the app, admin email notifications | Cycle 7 | Out of scope |
-| Single sign-on | README "Adding single sign-on later" | Optional, not planned |
+| Single sign-on | `docs/REFERENCE.md` "Adding single sign-on later" | Optional, not planned |
 | Separate static frontend hosting (full cold-start fix) | V2_SPEC B.7 | Deferred |
 | "Now" strip with your next booking | UX P8 | Proposed, not approved |
 | Ranking finder results by historical demand | V2_SPEC B.4 | Deferred |
@@ -610,7 +611,8 @@ read-only QA. None of it is production evidence.
 
 | Topic | Document |
 |---|---|
-| API contracts, settings, Google behaviour | `README.md` |
+| Overview, local setup, tests | `README.md` |
+| API contracts, settings, Google behaviour, self-managed hosting | `docs/REFERENCE.md` |
 | Deployment, Neon migration rules, Brevo, first admin (P0–P5) | `DEPLOYMENT.md` |
 | Original V2 design and rationale | `docs/V2_SPEC.md` |
 | Cycle evidence | `docs/*CYCLE*.md` |
@@ -847,7 +849,7 @@ assumption.
 
 | # | Decision or fact | Source | Roadmap reference | Implementation evidence | Result |
 |---|---|---|---|---|---|
-| HC1 | Google Calendar rehearsals use a separate, spare Google account; the primary account is never used for testing; account and calendar confirmed before any real Google action | Historical project context; restated by the owner 2026-12-13 | GC1 (4.6), 7.2, phase 5 | README "Live testing uses a dedicated test account and calendar only"; the 2026-12-13 rehearsal used a spare account | Agrees |
+| HC1 | Google Calendar rehearsals use a separate, spare Google account; the primary account is never used for testing; account and calendar confirmed before any real Google action | Historical project context; restated by the owner 2026-12-13 | GC1 (4.6), 7.2, phase 5 | `docs/REFERENCE.md` "Live testing uses a dedicated test account and calendar only"; the 2026-12-13 rehearsal used a spare account | Agrees |
 | HC2 | Find a Room: design approved, implementation pending (later **cancelled** by the owner, 2026-12-13) | Owner, 2026-12-13 | 4.3 (F1–F9), phase 4, D11 | No `/find` page or finder endpoint at `6a13f73` | Agrees |
 | HC3 | Booking editing and rescheduling: future enhancement for planning and design only; D3 is the implementation gate | Owner, 2026-12-13 | B7, 11.1, D3 | No edit endpoint or UI | Agrees |
 | HC4 | Employee management needs an owner decision | Owner, 2026-12-13 | 6.2, D4 | No employee-management endpoints | Agrees |

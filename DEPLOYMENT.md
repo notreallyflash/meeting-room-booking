@@ -949,7 +949,7 @@ Google Calendar sync was switched on on 2026-12-14 after section 11 was worked t
 Off unless all three `GOOGLE_*` variables are set (section 2). The deployment target
 for this branch is schema revision **0012** on Neon: 0009 adds `calendar_sync`, which
 the code needs whether or not sync is on (booking answers read the sync state),
-0010 gives the rooms their corporate names (README, "Migration 0010"), 0011 the
+0010 gives the rooms their corporate names (docs/REFERENCE.md, "Migration 0010"), 0011 the
 verification window (F3) and 0012 the Office Administrator role (section 12). After
 0010, `ROOM_NAME` must be `Classroom` (section 2).
 
@@ -1034,8 +1034,16 @@ the log):
    workspace's `.env` and is never printed.
 4. Copy the new token into Render's `GOOGLE_OAUTH_REFRESH_TOKEN` by hand (never into chat
    or a file) and redeploy. Check that health reports `calendar_sync: ok`.
-5. Press "Try again" on any booking whose sync failed (the bulk
-   `scripts/calendar_sync_retry.py --all-failed` is local-only in this version).
+5. Bookings still `pending` are retried automatically. A booking whose sync `failed` can
+   be retried only by **its own booker**: they open it (My Bookings or the schedule) and
+   press **Try again** in its details. The API allows
+   `POST /api/v1/bookings/{id}/calendar-sync` only for the signed-in employee's own
+   booking; anyone else, Office Administrators included, gets `404`. Bookers see the
+   failure themselves (a "Google Calendar not updated" marker in My Bookings). Health and
+   the log show only counts; `GET /api/v1/admin/bookings` returns each booking's
+   `calendar_sync`, but the Admin tab neither displays it nor offers a retry. There is
+   no in-app retry for other people's bookings (roadmap D9), and the bulk
+   `scripts/calendar_sync_retry.py --all-failed` is local-only in this version.
 6. Delete the workspace's `.env` and the local client file, or keep the client file
    offline. Do not revoke the token now in Render.
 
@@ -1204,3 +1212,31 @@ against Neon).
 
 **Deactivating an administrator's account** (`is_active = false`, the existing
 procedure) also ends their admin access at once: inactive accounts are signed out.
+
+## 13. Routine operations checklist
+
+A summary of the recurring checks for the production service. Each row points to the
+procedure; follow that, not this table. **Owner** is the project owner, who holds the
+Render, Neon and Google accounts and runs every step that touches them. **Office
+Administrator** means work done in Atrium's Admin tab.
+
+| When | What | Who | Procedure |
+|---|---|---|---|
+| About every seven days, before the Google refresh token expires (while the OAuth app is External and in Testing), and whenever `invalid_grant` appears in the log | Renew the Google token, then check that `/api/v1/health` reports `calendar_sync: ok` | Owner | Section 11, "Creating or renewing the production token" |
+| After a renewal or a sync outage | Bookings whose sync failed: each booker presses **Try again** in their booking's details. Only the booking's own booker can retry it; Office Administrators and other employees cannot | Each booker | Section 11, step 5; `docs/REFERENCE.md`, "When sync fails" |
+| Before a demonstration, and when something looks wrong | `/api/v1/health/live` answers 200; `/api/v1/health` reports `database: ok` (repeat once if Neon was idle) and `calendar_sync: ok`. Health checks are not schema checks | Owner | Section 9, step 11 and "Health checks are not schema checks"; section 8 |
+| Every 5 minutes, in Render's log, when investigating | The counts line `Google Calendar sync: ok pending=… failed=…` | Owner | Section 11 |
+| Before every merge into `deploy/render-neon-brevo` | Auto-Deploy is still off on the live service | Owner | Section 9, step 7 |
+| After every deploy | Smoke tests | Owner | Section 9, step 11 |
+| Whenever the onboarding decision changes | `GET /api/v1/auth/registration` matches the decided state (currently on, temporarily) | Owner | Section 7; roadmap D15 |
+| When room details change | Rooms, capacities and amenities are kept current through Admin → Rooms (audited) | Office Administrator | Section 12; roadmap D1 |
+
+**Backups and recovery.** No scheduled backup of the production database is recorded in
+this repository. The recovery options on record are Neon Free's point-in-time restore
+window (6 hours, as sourced in section 1 on 2026-12-02; check the current value in Neon)
+and the pre-migration branch `backup-before-0012`, which is at revision 0004 and predates
+everything written since (section 5). Restoring or resetting `production` loses later
+writes and can change its timeline ID, after which the migration helper must be reviewed
+again (section 5): do it only after a decision. Regular backups and a tested restore
+are an open task for the owner. The self-managed guidance in `docs/REFERENCE.md`
+("Backups and recovery") describes what such a procedure should cover.
