@@ -10,7 +10,7 @@ PostgreSQL database.
 
 ## Current state
 
-As of 2026-12-13:
+As of 2026-12-14:
 
 - **Production** runs at https://meeting-room-booking-zzjb.onrender.com on Render (Free
   plan), with a Neon PostgreSQL database and Brevo for email. It runs the application
@@ -21,8 +21,10 @@ As of 2026-12-13:
 - **Administrator:** the first Office Administrator is Faheem Hashim (the project
   owner), promoted with the audited SQL procedure in DEPLOYMENT.md, section 12.
 - **Self-registration** works in production (Brevo email was verified in a controlled
-  test). It is meant to stay off until the owner decides how employees are onboarded, but
-  was found switched on on 2026-12-14; the owner is to confirm.
+  test). It is temporarily switched on, by the owner's decision, until the supervisor has
+  evaluated Atrium; how employees will be onboarded is still to be decided. While it is on,
+  anyone who reaches the sign-up page can create an employee account. The address not
+  having been shared yet is not an access control.
 - **Google Calendar sync** is on (since 2026-12-14): each booking appears in the shared
   "Meeting Room Bookings" calendar and is removed when cancelled. The Google sign-in
   must be renewed about every seven days for now (see DEPLOYMENT.md, section 11).
@@ -1020,6 +1022,14 @@ The downgrades of `0006` to `0008` refuse, changing nothing, when they would los
 
 ### 1. Database roles and privileges
 
+> **Outdated: do not run the SQL below.** This section was written for the first version
+> of the schema. It does not cover the tables and columns added since (rooms, Google
+> Calendar sync, registration, the Office Administrator role and the audit trail), so an
+> API started with these grants fails. A corrected procedure waits for the database-role
+> decision D10 in `docs/ATRIUM_MASTER_ROADMAP.md` (see also S9 there). Until then, do not
+> set up a separate restricted role from this section. The text is kept as the record of
+> the original design.
+
 Use two roles:
 
 - **Migration owner**: owns the tables, runs `alembic upgrade head`, and is used for
@@ -1046,7 +1056,8 @@ access to `alembic_version`. `gen_random_uuid()` and `pg_advisory_xact_lock()` a
 available to every role by default, and foreign-key checks run with the owner's rights.
 The application never changes `is_active` or creates employees, so the session-revoking
 trigger (`0003`) only ever runs for the owner. An illustrative setup, with placeholder
-names and the password taken from your secret store:
+names and the password taken from your secret store (outdated, see the note above; do not
+run it):
 
 ```sql
 CREATE ROLE booking_app LOGIN PASSWORD '<from your secret store>'

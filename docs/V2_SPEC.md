@@ -1,5 +1,11 @@
 # Meeting Room Operations Platform V2: specification (DRAFT)
 
+> **Historical document.** This is the V2 design draft of 2026-12-04 to 2026-12-06, kept
+> unchanged in Git for its rationale. It is not the approved specification: parts were
+> built differently or not at all (for example the migration numbering and the Google
+> Calendar design). What was built and decided is in `docs/ATRIUM_MASTER_ROADMAP.md`.
+> The status line below describes the draft as it was then.
+
 Status: **draft for review, Phase 1 (audit and preparation). Not approved. Not committed.**
 Branch: `feat/v2-multi-room-calendar`, created from `2e2b867`.
 
