@@ -7,8 +7,7 @@ change. Bookings can also appear in a shared Google Calendar.
 
 It replaces informal arrangements (messages, spreadsheets, asking around) with one shared
 schedule. The database enforces that a room cannot be double-booked. It is used by the
-office's employees and its Office Administrators. Atrium is an internal tool, and this
-repository is private.
+office's employees and its Office Administrators. Atrium is an internal tool.
 
 ## Key features
 
@@ -94,8 +93,10 @@ flowchart LR
 - **Google Calendar sync**: in the same transaction as a booking or cancellation, the
   API records the calendar change that is needed, then makes one attempt at once. A
   background task in each API process retries anything still due, using row leases in
-  PostgreSQL. It runs only when all three `GOOGLE_*` settings are set. A booking never
-  waits for Google and is never undone by it.
+  PostgreSQL. It runs only when all three `GOOGLE_*` settings are set. The booking is
+  committed before Google is called, so Google can neither prevent nor undo it. The
+  request may then wait up to 10 seconds for that one immediate attempt; any sync work
+  still outstanding continues in the background.
 - **Email** is used only for self-registration links: Brevo's HTTPS API in production,
   or SMTP.
 
@@ -276,20 +277,26 @@ ESLint are the style checks.
 
 ## Current status and limitations
 
-As of 2026-12-14 (details and evidence are in the
-[master roadmap](docs/ATRIUM_MASTER_ROADMAP.md)):
+These are the last recorded observations, dated 2026-12-14 or earlier (details and
+evidence are in the [master roadmap](docs/ATRIUM_MASTER_ROADMAP.md)). They have not been
+re-checked since, and the repository cannot show what production is set to today: the
+current state of registration, Google Calendar sync and its token requires owner
+verification.
 
-- **Production** runs on Render with a Neon PostgreSQL database at schema revision 0012
+- **Production** ran on Render with a Neon PostgreSQL database at schema revision 0012
   and Brevo for email. Deployments and migrations are manual and owner-run. The first
   Office Administrator and four rooms (Classroom, Meeting Room, Workspace and Focus Room)
-  are set up. Classroom's capacity is still unset.
-- **Google Calendar sync is on.** The OAuth app is External and in Testing mode, so its
-  refresh token expires seven days after each sign-in, and sync fails until the owner
-  reconnects ([DEPLOYMENT.md, section 11](DEPLOYMENT.md#11-google-calendar-sync-design-g15-optional-off-by-default)).
-  A permanent arrangement awaits a decision (D7, D17).
-- **Registration is temporarily on** in production, by the owner's decision, until the
-  supervisor has evaluated Atrium. While it is on, anyone who reaches the sign-up page can
-  create an employee account. The onboarding policy is open (D15).
+  were set up on 2026-12-13. Classroom's capacity was unset.
+- **Google Calendar sync was switched on on 2026-12-14.** The OAuth app was External and
+  in Testing mode, so its refresh token expires seven days after each sign-in, and sync
+  fails until the owner reconnects
+  ([DEPLOYMENT.md, section 11](DEPLOYMENT.md#11-google-calendar-sync-design-g15-optional-off-by-default)).
+  No later sign-in is recorded in this repository. A permanent arrangement awaits a
+  decision (D7, D17).
+- **Registration was left on temporarily** in production (observed 2026-12-14), by the
+  owner's decision, until the supervisor has evaluated Atrium. While it is on, anyone who
+  reaches the sign-up page can create an employee account. The onboarding policy is open
+  (D15).
 - **No backfill:** bookings made before Google Calendar sync was switched on
   (2026-12-14) have no calendar events (D8).
 - **Decisions outstanding** include company booking policies (D5), password reset (D6),
@@ -302,6 +309,11 @@ As of 2026-12-14 (details and evidence are in the
 
 | Document | Contents |
 |---|---|
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local development: setup, configuration, migrations, tests, checks, scripts and troubleshooting |
+| [docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md) | Diagnosing a running service: symptoms, safe checks, who may act, and when to escalate |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the system works: components, request and booking flows, sessions, Google Calendar sync, trust boundaries and operational limits |
+| [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | Database tables, constraints, how double-booking is prevented, and the migration history |
+| [docs/API_REFERENCE.md](docs/API_REFERENCE.md) | Every HTTP endpoint: access, parameters, responses and errors |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | Technical reference: API, authentication, Google Calendar internals, configuration, migrations, requirements for self-managed hosting |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Production on Render, Neon and Brevo: configuration, migrations, administrators, Google Calendar operations and routine checks |
 | [docs/ATRIUM_MASTER_ROADMAP.md](docs/ATRIUM_MASTER_ROADMAP.md) | Authoritative status, decisions, open items and development rules |

@@ -1,5 +1,15 @@
 # Atrium full product completion (cycle 7, validated in cycle 7B)
 
+> **Historical record.** Kept as written on 2026-12-09. The current state, decisions and
+> release history are in `docs/ATRIUM_MASTER_ROADMAP.md` and `DEPLOYMENT.md`. Test counts
+> below are those of that day: for example, `backend/tests/test_admin_provisioning_sql.py`
+> is given as 4 tests and now holds 6, all of which CI requires
+> (`.github/workflows/ci.yml`). Where the text cites a `README.md` section (such as
+> "Database roles and privileges"), that section has been in `docs/REFERENCE.md` under the
+> same heading since 2026-12-14.
+> Personal names, the production address and local profile paths were replaced with
+> neutral wording on 2026-12-23; nothing else in the body was changed.
+
 Prepared 2026-12-09 on branch `feat/g15-calendar-sync` (HEAD `d30a775`, unchanged; no
 remote branch). **Nothing was staged, committed, pushed, merged or deployed.** No real
 `.env`, Neon, Render, Brevo or Google service was touched; no email was sent; no Google
@@ -7,7 +17,7 @@ API was called. Ports 5432, 5433 and 8100 were not touched; no container was cre
 stopped or replaced. The only database written was the disposable PostgreSQL 16.16 on
 127.0.0.1:5434 (marker `atrium-disposable-g15`); its test database was left at 0012 with
 only the HQ room, and its development database `atrium_g15` stays at 0010. The main
-repository `C:\Users\HP\meeting-room-booking` is unchanged (status hash
+repository `<path-to>\meeting-room-booking` is unchanged (status hash
 `5c6d3923d398fb57232e5a7167f80314`). The tree holds 80 uncommitted entries, none staged.
 
 Labels used for every claim (never read one as another):
@@ -214,14 +224,14 @@ registration still requires email verification. **No issue requiring a security 
 before commit was found.** Noted, not blocking: the app's database role owns
 `admin_audit` and could TRUNCATE it (README, "Database roles and privileges").
 
-## 10. Remaining actions for Faheem
+## 10. Remaining actions for the owner
 
 1. Review the diff in full, especially: migrations 0011 and 0012 (new filenames);
    `app/admin.py`, `app/api/admin.py`, `app/auth/dependencies.py`;
    `scripts/admin_role.py`; the F2 parts of `app/google_calendar.py` and
    `app/calendar_sync.py`; `frontend/src/pages/AdminPage.tsx`; DEPLOYMENT.md
    sections 5 and 12.
-2. Stage and commit as Faheem Hashim (no co-authors), push, open the PR, when you decide.
+2. Stage and commit as the project owner (no co-authors), push, open the PR, when you decide.
 3. Neon: read the state (handoff, section 4); create `backup-before-0012` and
    `rehearsal-0012`; migrate and check the rehearsal; then `main`, with Render idle.
 4. Render: deploy this commit by hand right after the migration; leave

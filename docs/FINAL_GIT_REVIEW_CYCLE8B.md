@@ -1,6 +1,17 @@
 # Atrium final Git review (cycle 8B)
 
-Prepared 2026-12-09 for Faheem's review. **Nothing was staged, committed, pushed,
+> **Historical record.** Kept as written on 2026-12-09. The current state, decisions and
+> release history are in `docs/ATRIUM_MASTER_ROADMAP.md` and `DEPLOYMENT.md`. The Git
+> commands in section 6 are the record of what was proposed for that release; they are not
+> instructions to run now. Test counts below are those of that day: for example,
+> `backend/tests/test_admin_provisioning_sql.py` is given as 4 tests and now holds 6, all
+> of which CI requires (`.github/workflows/ci.yml`). Where the text cites a `README.md`
+> section (such as "Late events"), that section has been in `docs/REFERENCE.md` under the
+> same heading since 2026-12-14.
+> Personal names, the production address and local profile paths were replaced with
+> neutral wording on 2026-12-23; nothing else in the body was changed.
+
+Prepared 2026-12-09 for the owner's review. **Nothing was staged, committed, pushed,
 merged, deployed or migrated** while preparing it. No Neon, Render, Brevo or Google
 service and no real `.env` was accessed. No application code, migration, model or test
 was changed in this cycle; this file is the only addition.
@@ -129,13 +140,13 @@ Every backend path above is under `backend/`, every frontend path under `fronten
   (`README.md`, `DEPLOYMENT.md`, `docs/*`). Commit 1 is exactly the tested code; commit 2
   changes no behaviour.
 
-## 6. Commands for Faheem (PowerShell; not run)
+## 6. Commands for the owner (PowerShell; not run)
 
-Run from `C:\Users\HP\atrium-g15`, only after your review. Each check says what to
+Run from `<path-to>\atrium-g15`, only after your review. Each check says what to
 expect; stop if it differs.
 
 ```powershell
-cd C:\Users\HP\atrium-g15
+cd <path-to>\atrium-g15
 git status --short --branch            # expect: ## feat/g15-calendar-sync, 47 " M", 34 "??", nothing staged
 git diff --cached --name-only          # expect: empty
 
@@ -170,7 +181,7 @@ git diff --cached --stat | Select-Object -Last 1      # expect: 81 files changed
 git diff --cached --check                            # expect: no output
 
 # 4. Commit as yourself, no co-authors.
-git -c user.name="Faheem Hashim" commit -m "feat: Office Administrator, durable Google Calendar sync and corporate room names (migrations 0009-0012)" -m "Adds calendar_sync (0009) with a lease-based background worker, the corporate room names (0010), the F3 verification window (0011) and the Office Administrator role with an append-only audit trail (0012). Admin API and screens, owner-only provisioning (scripts/admin_role.py; DEPLOYMENT.md section 12). F2 restoration of events deleted by hand is off by default. Neon must be migrated to 0012 before this is deployed."
+git -c user.name="<owner name>" commit -m "feat: Office Administrator, durable Google Calendar sync and corporate room names (migrations 0009-0012)" -m "Adds calendar_sync (0009) with a lease-based background worker, the corporate room names (0010), the F3 verification window (0011) and the Office Administrator role with an append-only audit trail (0012). Admin API and screens, owner-only provisioning (scripts/admin_role.py; DEPLOYMENT.md section 12). F2 restoration of events deleted by hand is off by default. Neon must be migrated to 0012 before this is deployed."
 git log -1 --format="%an <%ae>%n%s"                   # check the author; no Co-Authored-By trailer
 ```
 
@@ -191,4 +202,4 @@ then a pull request into `deploy/render-neon-brevo` (fast-forward possible: 0 be
 5. First administrator via the §12 SQL on Neon.
 6. Optional: Google Calendar on a throwaway calendar first; F2 restoration stays off.
 
-**Stopping here for Faheem's review and explicit Git approval.**
+**Stopping here for the owner's review and explicit Git approval.**
