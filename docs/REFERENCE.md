@@ -7,6 +7,11 @@ yourself. For an overview and local setup, start with the [README](../README.md)
 production on Render, Neon and Brevo, see [DEPLOYMENT.md](../DEPLOYMENT.md). For status and
 decisions, see the [master roadmap](ATRIUM_MASTER_ROADMAP.md).
 
+Three focused documents sit beside this one: [ARCHITECTURE.md](ARCHITECTURE.md) explains
+how the parts work together, [DATA_MODEL.md](DATA_MODEL.md) describes the database schema,
+and [API_REFERENCE.md](API_REFERENCE.md) lists every endpoint with its parameters,
+responses and errors.
+
 Until 2026-12-14 this material was part of the README. Code comments and start-up error
 messages that say "see README, *section*" refer to the sections below, which keep their
 original headings.
@@ -229,10 +234,13 @@ only by proving they own the email address. No account exists until they do.
 Details:
 
 - The link is a stateless token signed with HMAC-SHA256 (`REGISTRATION_TOKEN_SECRET`): the
-  email, the name, its purpose and its expiry. Expired, altered and already-used links are
-  all refused with the same message. "Already used" works because using it creates the
-  account, so the email is then taken. Nothing is stored until then, so no migration is
-  needed. To invalidate every outstanding link at once, change the secret.
+  email, the name, its purpose and its expiry. Altered and already-used links are refused
+  with one shared message (`400`), which does not say which of the two it was. A genuine
+  link whose time has passed gets its own answer (`410`, "This link has expired…"): its
+  signature is checked first, and expiry is reported before the account is looked up, so
+  the answer never says whether the link was used. "Already used" works because using it
+  creates the account, so the email is then taken. Nothing is stored until then, so no
+  migration is needed. To invalidate every outstanding link at once, change the secret.
 - The token is in the URL fragment (`#…`), which browsers do not send to servers, and the
   page removes it from the address bar as soon as it has read it.
 - Requests are rate-limited per source address (`REGISTRATION_MAX_PER_IP`, default 10) and
@@ -397,9 +405,10 @@ GET /api/v1/availability?date=2026-12-06
   The room must be active: an unknown or inactive room is `404 {"detail": "Room not
   found."}`, because `GET /api/v1/rooms` lists active rooms only.
 - Either way, bookings in other rooms never appear in the schedule.
-- `room_id` is a bridge for the multi-room screens. A multi-day, multi-room
-  `GET /api/v1/calendar` is planned to replace this endpoint (`docs/V2_SPEC.md`, B.3
-  and B.8, Slice 3).
+- `room_id` is a bridge for the multi-room screens. The V2 design draft proposed a
+  multi-day, multi-room `GET /api/v1/calendar` to replace this endpoint
+  (`docs/V2_SPEC.md`, B.3 and B.8, Slice 3; a historical document). That endpoint has not
+  been built: the web app's Day and Week views call this one.
 
 ### Create a booking
 
@@ -484,7 +493,8 @@ given; for rows written outside the API, `bookings.room_id` defaults to the HQ r
 ## Google Calendar
 
 Optional. When on, each confirmed booking gets a matching event in one shared Google
-calendar. It is **on in production** since 2026-12-14 (DEPLOYMENT.md, section 11).
+calendar. It was switched **on in production** on 2026-12-14 (DEPLOYMENT.md, section 11);
+whether it is on now requires owner verification.
 
 This is design G1.5: sync state is stored in the database and failed attempts are
 retried automatically. The fuller designs G2 and G3 are in `docs/V2_SPEC.md`, B.5.
@@ -704,9 +714,10 @@ Known limits of this design:
   downgrade refuses while any row is pending or failed, because dropping the table would
   forget events that still need creating or deleting.
 - **Neon fingerprints:** `scripts/migrate_neon.py` and its fingerprint describe the 0004
-  schema only, and are not used for 0009 or later: Neon is migrated to 0012 with Alembic
-  directly (DEPLOYMENT.md, section 5).
-- **In production (on since 2026-12-14):** the refresh token is in a
+  schema only, and are not used for 0009 or later: `production` was migrated to 0012 by
+  the owner with a separately reviewed helper held outside the repository, never by
+  running `alembic` by hand against Neon (DEPLOYMENT.md, section 5).
+- **In production (switched on 2026-12-14):** the refresh token is in a
   protected Render environment variable, and the OAuth client JSON in a Render Secret
   File (whose path is `GOOGLE_OAUTH_CLIENT_FILE`). The token is not stored in the
   database.
@@ -826,7 +837,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 
 | Setting | Required | Meaning |
 |---|---|---|
-| `DATABASE_URL` | yes | PostgreSQL connection used by the API |
+| `DATABASE_URL` | yes | PostgreSQL connection used by the API. It must start with `postgresql+asyncpg://`, must not use the libpq parameters `sslmode` or `channel_binding`, and for a database on another machine must end in `?ssl=verify-full`; the API refuses to start otherwise (DEPLOYMENT.md, section 4) |
 | `TEST_DATABASE_URL` | for tests | Database used by the test suite |
 | `CORS_ORIGINS` | no | Exact frontend origins allowed to call the API with cookies, comma-separated, as `scheme://host[:port]` (no `*`, `null`, path or trailing slash). Also the only origins allowed to make changes; include the public origin even when the frontend and API share it (see Authentication) |
 | `SESSION_HOURS` | no | Hours a login lasts (default 12, maximum 168) |
@@ -834,7 +845,7 @@ All settings live in `.env` (see `.env.example` for the full list).
 | `LOGIN_THROTTLE_HASH_SECRET` | yes, for the API | Random key for the login throttle (see Login protection) |
 | `MAX_REQUEST_BODY_BYTES` | no | Largest request body accepted, in bytes (default `65536`, minimum `1024`) |
 | `LOGIN_*`, `TRUSTED_PROXIES`, `CLIENT_IP_HEADER` | no | Login throttling and proxy trust (see Login protection) |
-| `ROOM_NAME` | yes | Display name of the room |
+| `ROOM_NAME` | yes | The HQ room's display name: the `room_name` that `GET /api/v1/availability` returns when no `room_id` is given, and part of the API docs title. Every other room's name comes from the database. Keep it equal to the HQ room's stored name (`Classroom` from migration `0010` on); the API does not check that the two match |
 | `OFFICE_TIMEZONE` | yes | IANA time zone, e.g. `Asia/Kuwait` |
 | `SLOT_MINUTES` | yes | Slot length; must divide 24 hours evenly |
 | `MAX_BOOKING_DURATION_HOURS` | no | Technical maximum length of one booking, in hours (default 8, at most 87,600,000; see below) |
@@ -868,9 +879,10 @@ nginx `client_max_body_size`), so oversized uploads are stopped even earlier.
 
 ### Booking policies awaiting confirmation
 
-The last four settings are company policy, and **none has been confirmed by the
-supervisor yet**. The application has no built-in policy: a rule that is unset is not
-enforced.
+Four rules are company policy, set through `OFFICE_OPEN` and `OFFICE_CLOSE`,
+`WORKING_DAYS`, `MAX_BOOKING_MINUTES` and `MAX_ADVANCE_DAYS`, and **none has been
+confirmed by the supervisor yet**. The application has no built-in policy: a rule that is
+unset is not enforced.
 
 | Rule | While unset | Once set |
 |---|---|---|
@@ -903,6 +915,10 @@ cd backend
 # After changing app/models.py, generate a migration and review it before applying
 .\.venv\Scripts\alembic.exe revision --autogenerate -m "describe the change"
 ```
+
+These commands are for local development and disposable databases on your own machine.
+They are not a production procedure: never run `alembic` against Neon (DEPLOYMENT.md,
+section 5; roadmap, section 16, rule 6).
 
 | Revision | Creates |
 |---|---|
@@ -946,8 +962,10 @@ The downgrades of `0006` to `0008` refuse, changing nothing, when they would los
 - `DATABASE_URL` uses the restricted application role (below), never the owner.
 - `TEST_DATABASE_URL` is not set on production servers, and the tests are never run there.
 - Do not copy the credentials from `.env.example`; they are for the local container only.
-- `/docs`, `/redoc` and `/openapi.json` are public (schema only). Block them at the proxy
-  if they should not be reachable.
+- `/docs`, `/redoc` and `/openapi.json` are public (schema only) while
+  `API_DOCS_ENABLED` is `true`, its default. Set `API_DOCS_ENABLED=false` if they should
+  not be reachable: the three paths then do not exist. Blocking them at the proxy works
+  too.
 
 ### 1. Database roles and privileges
 
@@ -1039,7 +1057,11 @@ only HTTPS for the site from then on.
   (`31536000`) once stable.
 - Do not add `includeSubDomains` unless every subdomain of the domain serves HTTPS, and do
   not use `preload` without that review.
-- The API itself sets no HSTS header; it does not know how it is reached.
+- By default the API itself sets no HSTS header (`HSTS_SECONDS=0`); it does not know how
+  it is reached. Where the proxy cannot be configured to add it, `HSTS_SECONDS` greater
+  than `0` makes the API send `Strict-Transport-Security: max-age=<that value>` on its own
+  responses, with no `includeSubDomains` or `preload`. Use it only for a site served
+  exclusively over HTTPS.
 
 ### 4. Security headers on the frontend server
 
@@ -1050,9 +1072,28 @@ To cover every API response, have the reverse proxy add those three headers to t
 API's responses too (for nginx, `add_header ... always;` so they also apply to error
 status codes).
 
-The server that delivers the built frontend (`npm run build`, then the files in
-`frontend/dist`) must add its own headers. The Content Security Policy (CSP) tells the
-browser which sources the page may load scripts, styles and other content from:
+**When the API serves the built frontend itself** (`FRONTEND_DIST_DIR` set, as in the
+`Dockerfile`), it adds these headers to every web-app response on its own
+(`app/frontend.py`), and the table below is not needed:
+
+| Header | Value the API sends |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `same-origin` |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` |
+| `X-Content-Type-Options` | `nosniff` (from the API's security-headers middleware) |
+| `Cache-Control` | `public, max-age=31536000, immutable` for files in `/assets`; `no-cache` for `index.html` and everything else |
+
+**When a separate server delivers the built frontend** (`npm run build`, then the files in
+`frontend/dist`), that server must add its own headers. The table below is the
+recommendation written for that case. It differs from what the API sends in a few values
+(`img-src` without `data:`, `base-uri 'self'`, the `Referrer-Policy` value, `usb=()`, and
+no `Cross-Origin-Opener-Policy`); the two lists have not been reconciled, so check the
+built app against whichever policy you send, as described below the table. The Content
+Security Policy (CSP) tells the browser which sources the page may load scripts, styles
+and other content from:
 
 | Header | Value |
 |---|---|

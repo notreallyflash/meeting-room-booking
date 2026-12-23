@@ -1,7 +1,12 @@
 # Atrium release handoff (cycle 5)
 
 > **Historical record.** Kept as written on 2026-12-09. The current state, decisions and
-> release history are in `docs/ATRIUM_MASTER_ROADMAP.md` and `DEPLOYMENT.md`.
+> release history are in `docs/ATRIUM_MASTER_ROADMAP.md` and `DEPLOYMENT.md`. Where the
+> text cites a `README.md` section (such as "Office Administrators"), that section has
+> been in `docs/REFERENCE.md` under the same heading since 2026-12-14.
+> Personal names, the production address, local profile paths and one identifying
+> filename were replaced with neutral wording on 2026-12-23; nothing else in the body was
+> changed.
 
 Prepared 2026-12-09 for the pilot showcase on Thursday 2026-12-10. **This is a handoff
 for review, not a deployment record.** Nothing in this cycle was staged, committed,
@@ -37,7 +42,7 @@ Nothing in this release has reached **External** or **Production** yet, except t
 
 | Item | Value |
 |---|---|
-| Worktree | `C:\Users\HP\atrium-g15` |
+| Worktree | `<path-to>\atrium-g15` |
 | Branch | `feat/g15-calendar-sync` |
 | HEAD | `d30a775b3a608d7bb6df1699eeb5898e9e90a467` |
 | Target branch | `deploy/render-neon-brevo` at `2e2b867` (= `origin/deploy/render-neon-brevo`) |
@@ -87,21 +92,22 @@ Cycle 4 validation of this exact tree (no code changed since):
 
 ## 3. Integration strategy
 
-1. Faheem reviews the working tree (section 12, item R1) and commits it on
-   `feat/g15-calendar-sync` as Faheem Hashim, without co-author trailers.
+1. The owner reviews the working tree (section 12, item R1) and commits it on
+   `feat/g15-calendar-sync` as the project owner, without co-author trailers.
 2. Push the branch; open a PR into `deploy/render-neon-brevo`. It fast-forwards.
 3. **Do not merge until the Neon decision (section 5) is made**: the new code needs
    schema 0009+ (see "Why the order matters").
 4. Separate and **not** part of this release: the main checkout
-   `C:\Users\HP\meeting-room-booking` (branch `feat/v2-multi-room-calendar`, also at
+   `<path-to>\meeting-room-booking` (branch `feat/v2-multi-room-calendar`, also at
    `d30a775`) holds uncommitted Neon tooling from cycle 3 (`migrate_neon.py` retarget to
    0008, `make_neon_fingerprints.py`, `neon_fingerprints/`, `test_neon_fingerprints.py`,
-   `reset_alex_password_neon.py`). It was not read or changed here beyond `git status`.
+   and a one-off employee password-reset helper, whose identifying filename is redacted in
+   this public copy). It was not read or changed here beyond `git status`.
    Decide whether it is retargeted to 0010 and committed before, or discarded in favour
    of the manual procedure in section 5.
 
 **Which Render branch deploys:** `render.yaml` names none; it is set on the Render
-service. Faheem must confirm in the dashboard (Settings → Build & Deploy → Branch) that it
+service. The owner must confirm in the dashboard (Settings → Build & Deploy → Branch) that it
 is `deploy/render-neon-brevo`, and note which commit the current live deploy was built
 from (Events tab). Unknown from here.
 
@@ -125,11 +131,11 @@ window short.
 
 Release target: **0010**. No command runs migrations automatically: `render.yaml` has no
 pre-deploy command and the API does not check the revision at start-up. Migrations are a
-manual step run by Faheem from the laptop.
+manual step run by the owner from the laptop.
 
 **Neon's current revision is unknown.** `DEPLOYMENT.md` section 5 was written for 0004
 and the 2026-12-02 checks saw `relation`/TLS errors, so the schema may be empty, at 0004,
-or partly created. Faheem must read it, read-only, in the Neon console SQL editor:
+or partly created. The owner must read it, read-only, in the Neon console SQL editor:
 
 ```sql
 BEGIN READ ONLY;
@@ -175,7 +181,7 @@ Commands (Windows PowerShell 5.1, from the release checkout's `backend\`, using 
 existing venv). The URL is entered hidden and never saved:
 
 ```powershell
-$py = "C:\Users\HP\meeting-room-booking\backend\.venv\Scripts"
+$py = "<path-to>\meeting-room-booking\backend\.venv\Scripts"
 $env:PGSSLROOTCERT = (& "$py\python" -c "import certifi; print(certifi.where())")
 Test-Path $env:PGSSLROOTCERT                                    # expect True
 $s = Read-Host "Neon DIRECT URL (postgresql+asyncpg://...?ssl=verify-full)" -AsSecureString
@@ -219,7 +225,7 @@ From `render.yaml` and `DEPLOYMENT.md` section 2 (names only; values in the dash
 |---|---|---|
 | `DATABASE_URL` | Neon **direct** URL, `postgresql+asyncpg://…?ssl=verify-full` | yes (secret) |
 | `PGSSLROOTCERT` | `/etc/ssl/certs/ca-certificates.crt` | yes |
-| `CORS_ORIGINS`, `APP_BASE_URL` | exactly the service origin, e.g. `https://meeting-room-booking-zzjb.onrender.com` | yes |
+| `CORS_ORIGINS`, `APP_BASE_URL` | exactly the service origin, e.g. `https://<service>.onrender.com` | yes |
 | `SESSION_COOKIE_SECURE` / `API_DOCS_ENABLED` / `HSTS_SECONDS` | `true` / `false` / `31536000` | yes |
 | `LOGIN_THROTTLE_HASH_SECRET`, `REGISTRATION_TOKEN_SECRET` | generated by Render | yes |
 | `LOGIN_HASH_CONCURRENCY` / `LOGIN_HASH_QUEUE` | `2` / `8` | yes |
@@ -264,7 +270,7 @@ domain does **not** get the neutral answer: it gets 422 "Use an email address at
 <allowed domains>" and no email is sent. This reveals the allowed domains, never whether
 an account exists, and is checked before rate limiting (nothing is sent either way).
 
-Procedure (Faheem, Brevo and Render dashboards; no credential leaves them):
+Procedure (the owner, Brevo and Render dashboards; no credential leaves them):
 
 1. Brevo: verify the sender address; create an API key; set it in Render as
    `BREVO_API_KEY` (never in a file, chat or ticket). Set `MAIL_FROM`.
@@ -279,7 +285,7 @@ Procedure (Faheem, Brevo and Render dashboards; no credential leaves them):
 5. If delivery fails, set `REGISTRATION_ENABLED=false` again; accounts for the pilot can
    be created later without weakening verification.
 
-This sends real email: it needs Faheem's explicit go-ahead. Not done.
+This sends real email: it needs the owner's explicit go-ahead. Not done.
 
 ## 8. Employee pilot smoke test (after deploy)
 
@@ -317,7 +323,7 @@ and `cancel_reason`, and an insert-only `admin_audit`; a single `require_admin`
 dependency reading the role from the session's employee row on every request;
 `/api/v1/admin` routes for rooms, all bookings, cancel with reason, utilisation.
 
-Interim (until 0011 is approved and shipped), all by Faheem in the Neon console, each
+Interim (until 0011 is approved and shipped), all by the owner in the Neon console, each
 statement reviewed before it runs, never over HTTP, no bootstrap endpoint, no default
 or hard-coded credentials:
 
@@ -367,19 +373,19 @@ If enabled later (requires real OAuth verification first, none done):
 
 | # | Item | Status |
 |---|---|---|
-| R1 | Review the 54 uncommitted entries (esp. 0009, 0010 in full); commit as Faheem Hashim; push; PR | **Ready for Faheem's action** |
-| R2 | Read Neon's actual revision and tables (section 4 SQL) | **Ready for Faheem's action** |
+| R1 | Review the 54 uncommitted entries (esp. 0009, 0010 in full); commit as the project owner; push; PR | **Ready for the owner's action** |
+| R2 | Read Neon's actual revision and tables (section 4 SQL) | **Ready for the owner's action** |
 | R3 | PostgreSQL 18.7 rehearsal of the migration on a Neon branch (gate G1) | **Needs external verification** |
-| R4 | Migrate production Neon to 0010 | **Ready for Faheem's action** (after R2, R3) |
-| R5 | Confirm Render's deploy branch and the live deploy's commit | **Ready for Faheem's action** |
+| R4 | Migrate production Neon to 0010 | **Ready for the owner's action** (after R2, R3) |
+| R5 | Confirm Render's deploy branch and the live deploy's commit | **Ready for the owner's action** |
 | R6 | Docker image build and start-up | **Needs external verification** (build on Render, or locally when memory allows) |
-| R7 | Render env set as section 6 (`ROOM_NAME=Classroom`, Google unset) | **Ready for Faheem's action** |
+| R7 | Render env set as section 6 (`ROOM_NAME=Classroom`, Google unset) | **Ready for the owner's action** |
 | R8 | Brevo delivery to an organisation inbox; then registration on | **Needs external verification** |
 | R9 | Client IP header checks (`DEPLOYMENT.md` §3) | **Needs external verification** |
 | R10 | Administrator role, screens, audit (0011) | **Not implemented** |
 | R11 | F3 (late events after cancellation), F2 (hand-deleted events) | **Not implemented** |
 | R12 | Focus Room rename (physical suitability unverified) | **Not implemented** (patch kept unapplied) |
-| R13 | `DEPLOYMENT.md` section 5 still says "expect: 0004 (head)"; superseded by section 5 here | **Ready for Faheem's action** (doc fix) |
+| R13 | `DEPLOYMENT.md` section 5 still says "expect: 0004 (head)"; superseded by section 5 here | **Ready for the owner's action** (doc fix) |
 | V1 | Backend 1394 passed / 1 skipped; frontend 337; tsc, ESLint, build | **Verified** (Local + Disposable PG + Mocked) |
 | V2 | 0008→0010 preserves room IDs, fields and bookings | **Verified** (Disposable PG, PostgreSQL 16 only) |
 | V3 | Seed script pinned to 5433 / `booking` / 0008 | **Verified** (Local, tests) |
@@ -390,15 +396,15 @@ If enabled later (requires real OAuth verification first, none done):
 
 | Release item | Status | Who must act | Evidence / blocker |
 |---|---|---|---|
-| Code review and commit | Ready | Faheem | 54 entries uncommitted; tests green locally |
-| Push and PR to `deploy/render-neon-brevo` | Ready | Faheem | fast-forward from `2e2b867` |
-| Neon revision known | Blocked | Faheem | read-only SQL, section 4 |
-| Migration rehearsal on 18.7 | Blocked | Faheem | Neon branch, section 5; only PG 16 tested |
-| Production migration to 0010 | Blocked on the two above | Faheem | one transaction; restore branch first |
-| Docker build / Render start-up | Unverified | Faheem (Render) | not run this cycle |
-| Render environment | Ready | Faheem | section 6 table |
+| Code review and commit | Ready | Owner | 54 entries uncommitted; tests green locally |
+| Push and PR to `deploy/render-neon-brevo` | Ready | Owner | fast-forward from `2e2b867` |
+| Neon revision known | Blocked | Owner | read-only SQL, section 4 |
+| Migration rehearsal on 18.7 | Blocked | Owner | Neon branch, section 5; only PG 16 tested |
+| Production migration to 0010 | Blocked on the two above | Owner | one transaction; restore branch first |
+| Docker build / Render start-up | Unverified | Owner (Render) | not run this cycle |
+| Render environment | Ready | Owner | section 6 table |
 | Employee sign-in and booking | Ready to deploy | — | Local + Disposable PG; not External |
-| Self-registration | Off until Brevo verified | Faheem | Mocked mail only; domain allowlist enforced |
-| Administrator | Not implemented | Faheem (approve 0011) | owner SQL interim, section 9 |
+| Self-registration | Off until Brevo verified | Owner | Mocked mail only; domain allowlist enforced |
+| Administrator | Not implemented | Owner (approve 0011) | owner SQL interim, section 9 |
 | Google Calendar sync | Off for the pilot | — | OAuth unverified; F2/F3 open |
 | Production readiness | **Not claimed** | — | R2–R9 outstanding |
