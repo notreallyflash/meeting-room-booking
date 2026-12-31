@@ -32,8 +32,13 @@ constraints of everything below.
    carry-forward, issue reporting, reminders, analytics, AI of any kind, and
    personalisation beyond a separate design concept (D18 stays design-only).
 
-Two of these need the owner's eye because they set a privacy boundary: decision 4, and
-the new employee-name list that the assignee picker needs (section 4.4).
+**Accepted by the owner on 2026-12-31, after this checkpoint:** decisions 3 and 4, and
+a name search for choosing an assignee (section 4.4). The owner's wording narrowed two
+points, and both are now the rule: only the booker may change an action item's text,
+due date or assignee, and employees are found by searching, not by listing. The
+resulting permission model, the API boundaries, the screens and the security review are
+in [DESIGN_AND_PERMISSIONS.md](DESIGN_AND_PERMISSIONS.md), which takes precedence over
+this brief wherever the two differ.
 
 ## 2. What the reference products teach
 
@@ -162,14 +167,19 @@ Browser
   navigation              one new tab, "Actions"
 
 API /api/v1
-  GET    /bookings/{id}/workspace            owner only; creates nothing on read
-  PUT    /bookings/{id}/workspace/notes      owner only; carries the version it edited
-  POST   /bookings/{id}/workspace/items      owner only; client-chosen id, so a repeat is harmless
-  PATCH  /workspace/items/{item_id}          owner: anything; assignee: state only
-  DELETE /workspace/items/{item_id}          owner only
-  PUT    /bookings/{id}/workspace/agenda-order   owner only
-  GET    /action-items/mine                  items assigned to me, and items I assigned
-  GET    /employees/directory                id and name of active employees
+  Booker only (404 for anyone else):
+  GET    /bookings/{id}/workspace                   creates nothing on read
+  PUT    /bookings/{id}/workspace/notes             carries the version it edited
+  POST   /bookings/{id}/workspace/items             client-chosen id, so a repeat is harmless
+  PATCH  /bookings/{id}/workspace/items/{item_id}
+  DELETE /bookings/{id}/workspace/items/{item_id}
+  PUT    /bookings/{id}/workspace/agenda-order
+  GET    /action-items/assigned-by-me
+  Assignee only, a separate and smaller response shape:
+  GET    /action-items/assigned-to-me
+  PATCH  /action-items/{item_id}/status             open or done
+  Any signed-in employee:
+  GET    /employees/search?q=                       id and name; two characters or more; eight at most
 
 PostgreSQL (migration 0013)
   meeting_workspaces   booking_id (PK, FK RESTRICT), notes, version, updated_at
@@ -188,7 +198,7 @@ changes. The workspace reads a booking; it never writes one.
 | What owns a workspace? | The booking. Its primary key is the booking's id |
 | How is it stored? | Notes as one text field with a version; agenda items, decisions and action items as rows of one table distinguished by `kind`, with CHECK constraints so only an action item can have an assignee or a due date |
 | Who may read it? | The booker. Nobody else, including administrators |
-| Who may edit it? | The booker. An assignee may change the state of their own action item and nothing else |
+| Who may edit it? | The booker. An assignee may mark their own action item done or open again, and nothing else; reassigning it ends their access at once |
 | Can action items be assigned to existing users? | Yes, to any active employee, validated on the server. One owner per item |
 | A booking is cancelled | The workspace is kept and stays readable by the booker. It becomes read-only, except that action items can still be completed or reassigned: follow-ups may outlive a cancelled meeting |
 | A booking is deleted | It cannot be: bookings are never deleted, and the foreign key RESTRICTs |
@@ -199,13 +209,18 @@ changes. The workspace reads a booking; it never writes one.
 
 ### 4.4 The two boundaries that are new
 
-- **A list of employee names.** The assignee picker needs it. `GET /employees/directory`
-  would return the id and full name of every active employee to any signed-in employee.
-  Names are already visible to everyone on the schedule, but only for people who have
-  booked a room; this shows all of them. No email, role or other detail is included.
+Both were accepted by the owner on 2026-12-31.
+
+- **A search of employee names.** The assignee picker needs it. `GET /employees/search`
+  returns the id and full name of at most eight active employees whose name matches a
+  query of two or more characters, to any signed-in employee. Names are already visible
+  to everyone on the schedule, but only for people who have booked a room; this can
+  find all of them. No email, role or other detail is included, and there is no page
+  for browsing employees.
 - **An assignee learns that a meeting produced a task for them.** They see the task and
-  facts the schedule already shows. If the booker writes something private in the task
-  text, the assignee reads it: the page says so where the task is written.
+  the meeting's title, date, room and booker's name, which the schedule already shows.
+  They can change its state and nothing else. If the booker writes something private in
+  the task text, the assignee reads it: the page says so where the task is written.
 
 ## 5. Meeting Workspace: product specification
 
@@ -226,7 +241,7 @@ changes. The workspace reads a booking; it never writes one.
 |---|---|---|
 | Overview | Title, date and time, room, booker, state (upcoming, happening now, ended, cancelled), link back to the booking | Editing the booking |
 | Agenda | Add, edit, delete, reorder (buttons and keyboard, no drag library), tick as discussed, optional detail text | Time boxes, owners per topic, templates |
-| Notes | One plain-text area; explicit Save plus a visible saved / unsaved / saving / failed state; a warning before leaving with unsaved text | Rich text, mentions, attachments |
+| Notes | One plain-text area that saves itself, with a visible saved / unsaved / saving / failed state; a warning before leaving with unsaved text | Rich text, mentions, attachments |
 | Decisions | Add, edit, delete; each stamped with when it was recorded; optional context | Linking a decision to an agenda item |
 | Action items | Add, edit, delete; one owner; optional due date; open, done, won't do | Several owners, comments, priorities, reminders |
 | My action items | Assigned to me (open first, overdue marked in words) and assigned by me to others; each links to its meeting if I am the booker | Filters, grouping, search |
@@ -272,6 +287,29 @@ documentation of what was built, labelled as branch-only.
     empty, and refuses to downgrade when it would lose data, as 0012 does.
 11. Type check, lint and production build pass.
 
+Security criteria added with the accepted privacy decisions. Each is proved by a test
+that calls the API directly, not through the page:
+
+12. A booker gets 404 on every workspace route of a booking that is not theirs, and an
+    item id from another workspace matches nothing.
+13. An assignee gets 404 on every booker route of the meeting their item came from.
+14. The assigned-to-me response contains only the item's id, text, due date, state and
+    completion time, and the meeting's title, date, room and booker's name.
+15. An assignee sees and can change only items assigned to them; the only change open
+    to them is open or done.
+16. After reassignment the previous assignee no longer sees the item and gets 404 on
+    changing it.
+17. An administrator gets 404 on every workspace route of another employee's booking,
+    and no admin route returns workspace content.
+18. Employee search returns only id and name, needs two characters, returns at most
+    eight, omits inactive accounts and accounts that cannot sign in, and refuses a
+    signed-out caller.
+19. An unknown, inactive or malformed assignee is refused with one message and nothing
+    is written; an item whose assignee was later deactivated shows that to the booker
+    and can be reassigned.
+20. "Not yours" and "does not exist" give the same answer.
+21. No workspace text reaches Google Calendar, email, logs or the admin audit trail.
+
 ### 6.3 Explicitly out
 
 Everything listed under "Not in this sprint" in section 1; any change to bookings,
@@ -281,8 +319,8 @@ rooms, calendar sync, sign-in or the admin area; any new dependency; any deploym
 
 | Item | Position |
 |---|---|
-| The access rule (owner only, plus the assignee exception) | My recommendation; the owner should confirm before implementation |
-| The employee name list | Needed for assignment; the owner should confirm |
+| The access rule (owner only, plus the assignee exception) | Accepted by the owner, 2026-12-31 |
+| The employee name search | Accepted by the owner, 2026-12-31, as a search and not a list |
 | Migration number | This sprint uses 0013. The assessment of FS-7 stage B also assumed 0013; whichever lands second takes 0014 |
 | Reaching production | Blocked on the migration path after 0012 (FS-10). Not a sprint blocker |
 | PR #8 | Still open, so its documentation is not on this branch's base beyond `21d009e`; reconciliation is outstanding |

@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atrium Meeting Workspace: design prototype</title>
+<!--
+  Isolated design prototype for docs/meeting-workspace/DESIGN_AND_PERMISSIONS.md.
+  One file, sample data, no network requests, connected to nothing. It is not part of
+  the application and is not built or served by it. Colours are the Clay & Linen tokens
+  copied from frontend/src/index.css. DM Sans is not embedded here, so the text falls
+  back to the system sans-serif unless DM Sans is installed.
+-->
+<style>
+:root{
+  --canvas:#f6f1ea;--canvas-deep:#efe8df;--surface:#fff;--surface-sunken:#fbf8f4;
+  --ink:#352c27;--ink-secondary:#6b5d56;--muted:#6b5d56;--line:#e6dcd2;--line-strong:#8f8076;
+  --accent:#9c4f38;--accent-strong:#7f3e2d;--accent-soft:#faf1ec;--clay:#f1ded5;--clay-line:#e3c6b8;
+  --success:#2e6a4a;--success-soft:#e6f0ea;--warning:#8a5300;--warning-soft:#fbefd9;
+  --danger:#a12a21;--danger-soft:#fbe8e5;--info:#2e5874;--info-soft:#e7eef3;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#d9d2c8;color:var(--ink);font:14px/20px 'DM Sans',system-ui,sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* Prototype controls: outside the product. */
+.protobar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 16px;background:#2b2522;color:#fff;font-size:13px}
+.protobar b{font-weight:600}
+.protobar label{display:flex;gap:6px;align-items:center}
+.protobar select{background:#fff;color:#352c27;border:0;border-radius:4px;padding:4px 6px}
+
+.frame{container-type:inline-size;margin:16px auto;max-width:1240px;background:var(--canvas);min-height:820px;border-radius:8px;overflow:hidden;position:relative}
+.frame.phone{max-width:390px;height:780px;min-height:0;overflow:auto}
+
+.appbar{display:flex;align-items:center;gap:28px;height:56px;padding:0 24px;background:var(--surface);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.brand{font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px}
+.brand i{width:22px;height:22px;border-radius:6px;background:var(--accent);display:block}
+.tabs{display:flex;align-self:stretch}
+.tabs a{position:relative;display:inline-flex;align-items:center;gap:6px;padding:0 12px;font-weight:600;color:var(--ink-secondary);text-decoration:none;white-space:nowrap}
+.tabs a[aria-current]{color:var(--ink)}
+.tabs a[aria-current]::after{content:"";position:absolute;left:12px;right:12px;bottom:-1px;height:2px;border-radius:2px;background:var(--accent)}
+.count{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--clay);color:var(--accent-strong);font-size:12px;font-weight:700;line-height:18px;text-align:center}
+.me{margin-left:auto;width:30px;height:30px;border-radius:50%;background:var(--clay);color:var(--accent-strong);font-size:12px;font-weight:700;display:grid;place-items:center}
+
+main{padding:24px;max-width:1180px;margin:0 auto}
+.back{display:inline-flex;align-items:center;min-height:32px;color:var(--ink-secondary);font-weight:500;text-decoration:none}
+.head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-start;justify-content:space-between;margin-top:4px}
+h1{font-size:20px;line-height:28px;font-weight:700;margin:0}
+.meta{color:var(--ink-secondary);margin-top:2px;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;font-weight:600}
+.chip.now{background:var(--success-soft);color:var(--success)}
+.chip.upcoming{background:var(--info-soft);color:var(--info)}
+.chip.cancelled{background:var(--danger-soft);color:var(--danger)}
+.privacy{display:flex;gap:8px;align-items:flex-start;margin:14px 0 18px;color:var(--ink-secondary);font-size:13px}
+.privacy svg{flex:none;margin-top:2px}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 14px;border-radius:6px;border:1px solid var(--line-strong);background:var(--surface);font-weight:600;white-space:nowrap;cursor:pointer}
+.btn:hover{background:var(--surface-sunken)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:var(--accent-strong)}
+.btn.sm{height:32px;padding:0 12px}
+.btn.ghost{border-color:transparent;background:none;color:var(--ink-secondary)}
+.btn.ghost:hover{background:var(--canvas-deep);color:var(--ink)}
+.icon{width:32px;height:32px;padding:0;border:0;border-radius:6px;background:none;color:var(--ink-secondary);cursor:pointer;display:inline-grid;place-items:center}
+.icon:hover{background:var(--canvas-deep);color:var(--ink)}
+.icon:disabled{opacity:.35;cursor:default}
+
+.cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px;align-items:start}
+.col{display:grid;gap:20px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.panel>header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;padding:13px 20px;border-bottom:1px solid var(--line)}
+.panel h2{font-size:14px;font-weight:600;margin:0}
+.panel .body{padding:8px 20px 16px}
+.status{font-size:12px;color:var(--muted)}
+.empty{color:var(--muted);padding:10px 0 4px}
+
+ul.items{list-style:none;margin:0;padding:0}
+ul.items>li{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}
+ul.items>li:last-child{border-bottom:0}
+.tick{flex:none;width:18px;height:18px;margin:7px 0 0;accent-color:var(--accent)}
+.txt{flex:1;min-width:0;padding-top:6px;overflow-wrap:anywhere}
+.txt small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.done .txt>span{text-decoration:line-through;color:var(--muted)}
+.tools{display:flex;flex:none}
+.who{display:inline-flex;align-items:center;gap:6px;margin-right:10px}
+.who i{width:18px;height:18px;border-radius:50%;background:var(--clay);color:var(--accent-strong);font-size:10px;font-weight:700;font-style:normal;display:inline-grid;place-items:center}
+.overdue{color:var(--danger);font-weight:500}
+.inactive{color:var(--warning);font-weight:500}
+
+.add{display:flex;gap:8px;margin-top:10px}
+.input{width:100%;height:40px;padding:0 12px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface)}
+.input::placeholder,textarea::placeholder{color:var(--muted)}
+.addaction{display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.row2{display:grid;grid-template-columns:1fr 150px auto;gap:8px;align-items:end}
+.row2 label{display:block;font-size:13px;font-weight:500;margin-bottom:4px}
+.combo{position:relative}
+.listbox{position:absolute;z-index:4;left:0;right:0;top:100%;margin:4px 0 0;padding:4px;list-style:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(53,44,39,.14)}
+.listbox li{padding:7px 10px;border-radius:5px;cursor:pointer}
+.listbox li:hover,.listbox li[aria-selected=true]{background:var(--accent-soft)}
+.listbox .hint{color:var(--muted);cursor:default}
+.share{font-size:12px;color:var(--ink-secondary);background:var(--info-soft);border-radius:6px;padding:8px 10px}
+
+textarea.notes{display:block;width:100%;min-height:288px;padding:14px 0 6px;border:0;resize:vertical;background:none;font-size:16px;line-height:24px}
+textarea.notes:focus-visible{outline:none}
+.panel:has(textarea.notes:focus-visible){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.alert{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;margin:12px 0 4px}
+.alert.danger{background:var(--danger-soft);color:var(--danger)}
+.alert.warning{background:var(--warning-soft);color:var(--warning)}
+.alert.info{background:var(--info-soft);color:var(--info)}
+.alert .acts{display:flex;gap:8px;flex-wrap:wrap}
+
+.seg{display:inline-flex;gap:4px;padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin:14px 0 16px}
+.seg button{height:32px;padding:0 12px;border:0;border-radius:5px;background:none;font-weight:600;color:var(--ink-secondary);cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.sections{display:none}
+.skel{height:12px;border-radius:6px;background:var(--canvas-deep);margin:14px 0}
+.center{max-width:420px;margin:72px auto;text-align:center}
+.center p{color:var(--ink-secondary)}
+.bottomnav{display:none}
+.toast{position:absolute;left:50%;bottom:72px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 14px;border-radius:8px;display:flex;gap:14px;align-items:center;z-index:9}
+.toast button{background:none;border:0;color:#f1ded5;font-weight:600;cursor:pointer}
+
+@container (max-width: 1023px){ .cols{grid-template-columns:minmax(0,1fr)} }
+@container (max-width: 639px){
+  .appbar{padding:0 12px 0 16px}.tabs{display:none}
+  main{padding:16px 16px 88px}
+  .btn,.btn.sm,.input,.icon,.seg button{min-height:44px}.icon{width:44px}
+  .head .btn{display:none}
+  .sections{display:flex;position:sticky;top:56px;z-index:4;margin:0 -16px 14px;padding:8px 16px;background:var(--canvas);border-bottom:1px solid var(--line);gap:4px;overflow-x:auto}
+  .sections button{flex:1;height:44px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:none;font-weight:600;color:var(--ink-secondary);white-space:nowrap}
+  .sections button[aria-pressed=true]{background:var(--surface);border-color:var(--line);color:var(--ink)}
+  .cols,.col{display:block}
+  .panel{margin-bottom:16px}
+  .panel[data-sec]:not(.on){display:none}
+  .row2{grid-template-columns:1fr}
+  .tick{width:22px;height:22px;margin-top:11px}.txt{padding-top:12px}
+  .phoneonly{display:block}
+  .bottomnav{display:flex;position:sticky;bottom:0;height:56px;margin-top:-56px;background:var(--surface);border-top:1px solid var(--line);z-index:6}
+  .bottomnav a{flex:1;display:grid;place-items:center;font-weight:600;color:var(--ink-secondary);text-decoration:none;position:relative}
+  .bottomnav a[aria-current]{color:var(--ink)}
+  .bottomnav a[aria-current]::before{content:"";position:absolute;top:-1px;left:28%;right:28%;height:2px;background:var(--accent);border-radius:2px}
+}
+.phoneonly{display:none}
+</style>
+</head>
+<body>
+<div class="protobar">
+  <b>Design prototype · sample data · not the application</b>
+  <label>Screen
+    <select id="view">
+      <option value="workspace">Meeting Workspace (in use)</option>
+      <option value="empty">Meeting Workspace (empty, upcoming)</option>
+      <option value="failed">Notes: save failed</option>
+      <option value="conflict">Notes: changed elsewhere</option>
+      <option value="cancelled">Cancelled booking</option>
+      <option value="loading">Loading</option>
+      <option value="denied">Not available</option>
+      <option value="mine">My Actions: assigned to me</option>
+      <option value="byme">My Actions: assigned by me</option>
+      <option value="none">My Actions: nothing assigned</option>
+    </select>
+  </label>
+  <label>Width
+    <select id="width"><option value="">Desktop</option><option value="phone">Phone (390)</option></select>
+  </label>
+</div>
+
+<div class="frame" id="frame">
+  <div class="appbar">
+    <span class="brand"><i></i>Atrium</span>
+    <nav class="tabs" aria-label="Main" id="tabs"></nav>
+    <span class="me" aria-hidden="true">LH</span>
+  </div>
+  <main id="main"></main>
+  <nav class="bottomnav" aria-label="Main" id="bottom"></nav>
+  <div id="toast" aria-live="polite"></div>
+</div>
+
+<script>
+const PEOPLE = ['Layla Hassan','Omar Farouk','Sara Al-Mutairi','Sami Rahman','Noor Abdullah','Yousef Karim','Dana Saleh','Hadi Mansour','Mariam Qasim','Salma Idris']
+const ME = 'Layla Hassan'
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+const initials = n => n.split(' ').map(w => w[0]).join('').slice(0, 2)
+const $ = (sel, el = document) => el.querySelector(sel)
+
+const fresh = () => ({
+  agenda: [
+    {t:'Review last quarter against plan', done:true},
+    {t:'Hiring: two open roles', done:true},
+    {t:'Office move timeline', done:false},
+    {t:'Budget for the training programme', done:false},
+  ],
+  notes: 'Revenue landed 4% over plan; the shortfall in March was recovered in May.\n\nHiring: the analyst role has three finalists. Omar wants a second interviewer from Finance before any offer.\n\nOffice move: the landlord has not confirmed the handover date.',
+  decisions: [
+    {t:'Analyst offer goes out only after a Finance interview', at:'10:18'},
+    {t:'Training budget stays at last year\u2019s level', at:'10:41'},
+  ],
+  actions: [
+    {t:'Arrange the Finance interview for the three finalists', who:'Omar Farouk', due:'Due Thursday 14 January', state:'open'},
+    {t:'Ask the landlord for a written handover date', who:ME, due:'Overdue since Monday 4 January', late:true, state:'open'},
+    {t:'Share the training plan with team leads', who:'Sara Al-Mutairi', due:'', state:'done'},
+    {t:'Update the seating plan', who:'Hadi Mansour', inactive:true, due:'Due Monday 18 January', state:'open'},
+  ],
+})
+let ws = fresh(), view = 'workspace', section = 'notes', saved = 'Saved at 10:42', owner = '', timer
+
+const lock = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>'
+const arrow = d => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="${d}"/></svg>`
+const UP = arrow('M8 13V3M4 7l4-4 4 4'), DOWN = arrow('M8 3v10M4 9l4 4 4-4'), X = arrow('M4 4l8 8M12 4l-8 8')
+
+function nav() {
+  const open = 2, onActions = ['mine','byme','none'].includes(view)
+  const items = [['Room Schedule','Schedule',false],['My Bookings','My Bookings',!onActions],['My Actions','Actions',onActions]]
+  $('#tabs').innerHTML = items.map(([l,,on]) => `<a href="#"${on?' aria-current="page"':''}>${l}${l==='My Actions'&&view!=='none'?`<span class="count" aria-label="${open} open">${open}</span>`:''}</a>`).join('')
+  $('#bottom').innerHTML = items.map(([,s,on]) => `<a href="#"${on?' aria-current="page"':''}>${s}</a>`).join('')
+}
+
+function header(kind) {
+  const chip = kind === 'cancelled' ? '<span class="chip cancelled">Cancelled</span>'
+    : kind === 'empty' ? '<span class="chip upcoming">Upcoming</span>' : '<span class="chip now">Happening now</span>'
+  return `<a class="back" href="#">\u2039 My Bookings</a>
+  <div class="head"><div><h1>Quarterly planning</h1>
+    <div class="meta"><span>Thursday 7 January 2027</span><span>10:00 to 11:00</span><span>Cedar Room</span>${chip}</div></div>
+    <button class="btn" data-act="copy">Copy summary</button></div>
+  <p class="privacy">${lock}<span>Only you can see this workspace. Someone you assign an action to sees that action only.</span></p>`
+}
+
+function agendaPanel(ro) {
+  const a = ws.agenda
+  return `<section class="panel ${section==='agenda'?'on':''}" data-sec="agenda" aria-labelledby="h-ag"><header><h2 id="h-ag">Agenda</h2>
+    <span class="status">${a.length ? `${a.filter(i=>i.done).length} of ${a.length} discussed` : ''}</span></header><div class="body">
+    ${a.length ? `<ul class="items">${a.map((i,n) => `<li class="${i.done?'done':''}">
+      <input class="tick" type="checkbox" ${i.done?'checked':''} ${ro?'disabled':''} data-act="tick" data-n="${n}" aria-label="Discussed: ${esc(i.t)}">
+      <div class="txt"><span>${esc(i.t)}</span></div>
+      ${ro?'':`<div class="tools"><button class="icon" data-act="up" data-n="${n}" ${n===0?'disabled':''} aria-label="Move up: ${esc(i.t)}">${UP}</button>
+      <button class="icon" data-act="down" data-n="${n}" ${n===a.length-1?'disabled':''} aria-label="Move down: ${esc(i.t)}">${DOWN}</button>
+      <button class="icon" data-act="del" data-k="agenda" data-n="${n}" aria-label="Delete: ${esc(i.t)}">${X}</button></div>`}</li>`).join('')}</ul>`
+      : '<p class="empty">No agenda yet. Add the topics you want to cover.</p>'}
+    ${ro?'':'<div class="add"><input class="input" id="add-agenda" placeholder="Add a topic and press Enter" aria-label="Add a topic"></div>'}
+  </div></section>`
+}
+
+function notesPanel(kind) {
+  const ro = kind === 'cancelled'
+  const alert = kind === 'failed' ? `<div class="alert danger" role="alert"><span><b>Notes not saved.</b> Your text is still here.</span><span class="acts"><button class="btn sm" data-act="retry">Try again</button></span></div>`
+    : kind === 'conflict' ? `<div class="alert warning" role="alert"><span>These notes were changed in another tab or on another device.</span><span class="acts"><button class="btn sm" data-act="retry">Keep my version</button><button class="btn sm" data-act="retry">Load the other version</button></span></div>` : ''
+  const status = kind === 'failed' || kind === 'conflict' ? 'Unsaved changes' : ro ? '' : ws.notes ? saved : ''
+  return `<section class="panel ${section==='notes'?'on':''}" data-sec="notes" aria-labelledby="h-no"><header><h2 id="h-no">Notes</h2>
+    <span class="status" id="notes-status">${status}</span></header><div class="body">${alert}
+    <textarea class="notes" id="notes" aria-labelledby="h-no" ${ro?'readonly':''} placeholder="Write as the meeting goes. Notes save themselves.">${esc(ws.notes)}</textarea>
+  </div></section>`
+}
+
+function decisionsPanel(ro) {
+  const d = ws.decisions
+  return `<section class="panel ${section==='decisions'?'on':''}" data-sec="decisions" aria-labelledby="h-de"><header><h2 id="h-de">Decisions</h2></header><div class="body">
+    ${d.length ? `<ul class="items">${d.map((i,n) => `<li><div class="txt" style="padding-top:2px"><span>${esc(i.t)}</span><small>Recorded at ${i.at}</small></div>
+      ${ro?'':`<div class="tools"><button class="icon" data-act="del" data-k="decisions" data-n="${n}" aria-label="Delete: ${esc(i.t)}">${X}</button></div>`}</li>`).join('')}</ul>`
+      : '<p class="empty">No decisions recorded.</p>'}
+    ${ro?'':'<div class="add"><input class="input" id="add-decisions" placeholder="Add a decision and press Enter" aria-label="Add a decision"></div>'}
+  </div></section>`
+}
+
+function actionRow(i, n, ro) {
+  const who = !i.who ? '<span class="who">Unassigned</span>'
+    : i.inactive ? `<span class="who inactive">${esc(i.who)} (no longer active)</span>`
+    : `<span class="who"><i>${initials(i.who)}</i>${i.who===ME?'Me':esc(i.who)}</span>`
+  const due = i.due ? `<span class="${i.late&&i.state==='open'?'overdue':''}">${i.due}</span>` : ''
+  return `<li class="${i.state!=='open'?'done':''}">
+    <input class="tick" type="checkbox" ${i.state==='done'?'checked':''} data-act="done" data-n="${n}" aria-label="Done: ${esc(i.t)}">
+    <div class="txt"><span>${esc(i.t)}</span><small>${who}${due}${i.inactive?' <button class="btn sm ghost" style="height:24px;padding:0 6px;color:var(--accent)">Reassign</button>':''}</small></div>
+    ${ro?'':`<div class="tools"><button class="icon" data-act="del" data-k="actions" data-n="${n}" aria-label="Delete: ${esc(i.t)}">${X}</button></div>`}</li>`
+}
+
+function actionsPanel(ro) {
+  const a = ws.actions
+  return `<section class="panel ${section==='actions'?'on':''}" data-sec="actions" aria-labelledby="h-ac"><header><h2 id="h-ac">Action items</h2>
+    <span class="status">${a.length ? `${a.filter(i=>i.state==='open').length} open` : ''}</span></header><div class="body">
+    ${a.length ? `<ul class="items">${a.map((i,n)=>actionRow(i,n,ro)).join('')}</ul>` : '<p class="empty">No action items. Add one when someone takes something on.</p>'}
+    ${ro?'':`<div class="addaction">
+      <input class="input" id="act-text" placeholder="What needs to be done?" aria-label="New action item">
+      <div class="row2">
+        <div><label for="act-owner">Owner</label><div class="combo">
+          <input class="input" id="act-owner" role="combobox" aria-expanded="false" aria-controls="owner-list" autocomplete="off" placeholder="Type a name" value="${esc(owner)}">
+          <ul class="listbox" id="owner-list" role="listbox" hidden></ul></div></div>
+        <div><label for="act-due">Due date <span style="font-weight:400;color:var(--muted)">(optional)</span></label><input class="input" id="act-due" type="date"></div>
+        <button class="btn primary" data-act="addaction">Add action</button>
+      </div>
+      <p class="share" id="share" ${owner&&owner!==ME?'':'hidden'}></p>
+    </div>`}
+  </div></section>`
+}
+
+function workspace(kind) {
+  const ro = kind === 'cancelled'
+  const counts = {agenda:ws.agenda.length, notes:'', decisions:ws.decisions.length, actions:ws.actions.length}
+  return header(kind)
+    + (ro ? '<div class="alert info" style="margin:0 0 16px"><span>This booking was cancelled. The workspace is kept; you can still update action items.</span></div>' : '')
+    + `<div class="sections" role="group" aria-label="Sections">${Object.keys(counts).map(k => `<button data-sec-btn="${k}" aria-pressed="${section===k}">${k[0].toUpperCase()+k.slice(1)}${counts[k]!==''?` ${counts[k]}`:''}</button>`).join('')}</div>`
+    + `<div class="cols"><div class="col">${agendaPanel(ro)}${notesPanel(kind)}</div><div class="col">${decisionsPanel(ro)}${actionsPanel(ro)}</div></div>`
+    + '<p class="phoneonly"><button class="btn" style="width:100%" data-act="copy">Copy summary</button></p>'
+}
+
+const MINE = [
+  {t:'Ask the landlord for a written handover date', due:'Overdue since Monday 4 January', late:true, from:'Quarterly planning, Thursday 7 January, Cedar Room, booked by you', state:'open'},
+  {t:'Send the supplier comparison to Procurement', due:'Due Tuesday 12 January', from:'Vendor review, Tuesday 5 January, Olive Room, booked by Yousef Karim', state:'open'},
+  {t:'Confirm catering numbers', due:'', from:'All-hands preparation, Sunday 3 January, Cedar Room, booked by Dana Saleh', state:'done'},
+]
+const BYME = [
+  {t:'Arrange the Finance interview for the three finalists', who:'Omar Farouk', due:'Due Thursday 14 January', state:'open'},
+  {t:'Update the seating plan', who:'Hadi Mansour', inactive:true, due:'Due Monday 18 January', state:'open'},
+  {t:'Share the training plan with team leads', who:'Sara Al-Mutairi', due:'', state:'done'},
+]
+function actionsPage(kind) {
+  const seg = `<h1>My Actions</h1><div class="seg" role="group" aria-label="Which actions">
+    <button data-go="mine" aria-pressed="${kind!=='byme'}">Assigned to me${kind==='none'?'':' <span class="count">2</span>'}</button>
+    <button data-go="byme" aria-pressed="${kind==='byme'}">Assigned by me</button></div>`
+  if (kind === 'none') return seg + '<section class="panel"><div class="body"><p class="empty" style="padding:28px 0;text-align:center">Nothing is assigned to you.</p></div></section>'
+  const rows = kind === 'mine'
+    ? MINE.map((i,n) => `<li class="${i.state==='done'?'done':''}"><input class="tick" type="checkbox" ${i.state==='done'?'checked':''} data-act="mine" data-n="${n}" aria-label="Done: ${esc(i.t)}">
+        <div class="txt"><span>${esc(i.t)}</span><small>${i.due?`<span class="${i.late&&i.state==='open'?'overdue':''}">${i.due}</span> · `:''}From ${esc(i.from)}</small></div></li>`).join('')
+    : BYME.map(i => `<li class="${i.state==='done'?'done':''}"><div class="txt" style="padding-top:2px"><span>${esc(i.t)}</span>
+        <small>${i.inactive?`<span class="inactive">${i.who} (no longer active)</span>`:i.who} · ${i.state==='done'?'Done':i.due||'No due date'} · From Quarterly planning, Thursday 7 January</small></div>
+        <a class="btn sm" href="#" data-go="workspace">Open meeting</a></li>`).join('')
+  return seg + `<section class="panel" aria-label="${kind==='mine'?'Assigned to me':'Assigned by me'}"><div class="body"><ul class="items">${rows}</ul></div></section>`
+    + (kind==='mine' ? '<p class="privacy" style="margin-top:14px">'+lock+'<span>You see the actions assigned to you, not the rest of the meeting\u2019s notes.</span></p>' : '')
+}
+
+function render() {
+  nav()
+  const m = $('#main')
+  if (view === 'loading') m.innerHTML = `<a class="back" href="#">\u2039 My Bookings</a><div class="skel" style="width:240px;height:20px"></div><div class="skel" style="width:340px"></div>
+    <div class="cols" style="margin-top:24px" aria-busy="true">${[0,1].map(()=>`<div class="col">${[0,1].map(()=>'<div class="panel"><div class="body"><div class="skel" style="width:30%"></div><div class="skel"></div><div class="skel" style="width:80%"></div><div class="skel" style="width:60%"></div></div></div>').join('')}</div>`).join('')}</div><p class="sr" role="status">Loading the meeting workspace</p>`
+  else if (view === 'denied') m.innerHTML = '<div class="center"><h1>This meeting workspace isn\u2019t available</h1><p>It may not exist, or it belongs to a booking that isn\u2019t yours.</p><a class="btn primary" href="#">Go to My Bookings</a></div>'
+  else if (['mine','byme','none'].includes(view)) m.innerHTML = actionsPage(view)
+  else m.innerHTML = workspace(view)
+}
+
+function toast(msg, undo) {
+  $('#toast').innerHTML = `<div class="toast"><span>${msg}</span>${undo?'<button data-act="undo">Undo</button>':''}</div>`
+  clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').innerHTML = '', 4000)
+}
+let lastDeleted
+function setView(v) { view = v; ws = fresh(); owner = ''; if (v === 'empty') { ws = {agenda:[],notes:'',decisions:[],actions:[]}; section = 'agenda' } else section = 'notes'; $('#view').value = v; render() }
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act],[data-go],[data-sec-btn]'); if (!b) return
+  if (b.dataset.go) { e.preventDefault(); return setView(b.dataset.go) }
+  if (b.dataset.secBtn) { section = b.dataset.secBtn; return render() }
+  const n = +b.dataset.n, act = b.dataset.act
+  if (act === 'tick') ws.agenda[n].done = b.checked
+  if (act === 'up' || act === 'down') { const j = act === 'up' ? n-1 : n+1; [ws.agenda[n], ws.agenda[j]] = [ws.agenda[j], ws.agenda[n]] }
+  if (act === 'done') ws.actions[n].state = b.checked ? 'done' : 'open'
+  if (act === 'mine') MINE[n].state = b.checked ? 'done' : 'open'
+  if (act === 'del') { lastDeleted = [b.dataset.k, n, ws[b.dataset.k].splice(n, 1)[0]]; toast('Deleted.', true) }
+  if (act === 'undo') { ws[lastDeleted[0]].splice(lastDeleted[1], 0, lastDeleted[2]); $('#toast').innerHTML = '' }
+  if (act === 'copy') return toast('Summary copied: 2 decisions, 4 action items.')
+  if (act === 'retry') { saved = 'Saved just now'; view = 'workspace'; $('#view').value = view }
+  if (act === 'addaction') {
+    const t = $('#act-text').value.trim(); if (!t) return $('#act-text').focus()
+    ws.actions.push({t, who: owner, due: $('#act-due').value ? 'Due ' + new Date($('#act-due').value).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'}) : '', state:'open'}); owner = ''
+    render(); return $('#act-text').focus()
+  }
+  render()
+})
+
+document.addEventListener('keydown', e => {
+  const id = e.target.id
+  if (e.key === 'Enter' && (id === 'add-agenda' || id === 'add-decisions')) {
+    const t = e.target.value.trim(); if (!t) return
+    if (id === 'add-agenda') ws.agenda.push({t, done:false}); else ws.decisions.push({t, at:'now'})
+    render(); $('#'+id).focus()
+  }
+  if (e.key === 'Enter' && id === 'act-text') { e.preventDefault(); $('#act-owner').focus() }
+})
+
+document.addEventListener('input', e => {
+  if (e.target.id === 'notes') {
+    ws.notes = e.target.value
+    const s = $('#notes-status'); s.textContent = 'Unsaved changes'
+    clearTimeout(timer); timer = setTimeout(() => { saved = 'Saved just now'; s.textContent = saved }, 1500)
+  }
+  if (e.target.id === 'act-owner') ownerList(e.target.value)
+})
+document.addEventListener('focusin', e => { if (e.target.id === 'act-owner') ownerList(e.target.value) })
+function ownerList(q) {
+  const box = $('#owner-list'), input = $('#act-owner'); q = q.trim().toLowerCase()
+  const found = q.length < 2 ? [] : PEOPLE.filter(p => p.toLowerCase().split(/[\s-]+/).some(w => w.startsWith(q))).slice(0, 8)
+  box.innerHTML = q.length < 2 ? `<li role="option" data-name="${ME}">Me</li><li class="hint">Type two letters to find someone else</li>`
+    : found.length ? found.map(p => `<li role="option" data-name="${p}">${p}${p===ME?' (me)':''}</li>`).join('') : '<li class="hint">No active employee matches</li>'
+  box.hidden = false; input.setAttribute('aria-expanded', 'true')
+}
+document.addEventListener('mousedown', e => {
+  const li = e.target.closest('#owner-list [data-name]')
+  if (li) {
+    owner = li.dataset.name; $('#act-owner').value = owner === ME ? 'Me' : owner
+    const s = $('#share'); s.hidden = owner === ME
+    s.textContent = `${owner} will see this action and the meeting\u2019s title, date, room and your name. Nothing else from this workspace.`
+  }
+  const box = $('#owner-list'); if (box && !e.target.closest('#act-owner')) { box.hidden = true; $('#act-owner').setAttribute('aria-expanded', 'false') }
+})
+
+$('#view').addEventListener('change', e => setView(e.target.value))
+$('#width').addEventListener('change', e => { $('#frame').className = 'frame ' + e.target.value })
+render()
+</script>
+</body>
+</html>
