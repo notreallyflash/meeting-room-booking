@@ -119,7 +119,7 @@ function LoadedWorkspace({ bookingId, workspace, me }: { bookingId: string; work
   // Where writing starts: the agenda before the meeting, the notes once it has begun.
   const [section, setSection] = useState<Section>(started ? 'notes' : 'agenda')
   const [focusOn] = useState<Section | null>(editable && empty ? (started ? 'notes' : 'agenda') : null)
-  const notes = useNotesAutosave(bookingId, workspace)
+  const notes = useNotesAutosave(bookingId, workspace, me.id)
   const state = meetingState(workspace, now)
   const assignee = { id: me.id, name: me.full_name }
 
@@ -226,7 +226,10 @@ function LoadedWorkspace({ bookingId, workspace, me }: { bookingId: string; work
               }`}
             >
               {item.label}
-              {counts[item.id] !== null && <span className="font-normal text-muted">{counts[item.id]}</span>}
+              {/* On the narrowest phones (320px) four names and their counts do not fit: the counts go. */}
+              {counts[item.id] !== null && (
+                <span className="font-normal text-muted max-[359px]:hidden">{counts[item.id]}</span>
+              )}
               {item.id === 'notes' && notes.unsaved && (
                 <span className="font-normal text-muted" data-notes-unsaved>
                   {notes.status === 'saving' ? '(saving)' : notes.status === 'dirty' ? '(unsaved)' : '(not saved)'}
@@ -280,6 +283,7 @@ function LoadedWorkspace({ bookingId, workspace, me }: { bookingId: string; work
               className="w-full sm:w-auto"
               onClick={() => {
                 setCannotSave(false)
+                notes.discard()
                 blocker.proceed?.()
               }}
             >

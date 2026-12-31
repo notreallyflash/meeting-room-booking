@@ -234,6 +234,8 @@ test('notes save by themselves a moment after typing stops, with no Save button'
   await opened()
   const notes = panel('Notes')
   expect(within(notes).queryByRole('button', { name: /save/i })).not.toBeInTheDocument()
+  // The field keeps the app's focus outline (it was once switched off here).
+  expect(notesField().className).not.toMatch(/outline-none/)
 
   await user.type(notesField(), 'Revenue is up 4%.')
 
@@ -508,6 +510,10 @@ test('an action is assigned by searching a name, and says what the assignee will
   const option = await within(actions).findByRole('option', { name: OMAR.full_name })
   await user.keyboard('{Enter}')
   expect(option).not.toBeInTheDocument()
+  // The keyboard keeps its place: focus moves to the control that replaced the field.
+  await waitFor(() =>
+    expect(within(actions).getByRole('button', { name: `Change owner, currently ${OMAR.full_name}` })).toHaveFocus(),
+  )
 
   const notice = actions.querySelector('[data-sharing-notice]')!
   expect(notice).toHaveTextContent(

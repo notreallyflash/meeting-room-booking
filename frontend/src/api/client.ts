@@ -107,10 +107,18 @@ interface RequestOptions {
    * a timeout is worded as for a read. Every GET is treated this way already.
    */
   safeToRepeat?: boolean
+  /** Let the request finish even if the page is being hidden or closed (small bodies only). */
+  keepalive?: boolean
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, skipUnauthorizedHandler = false, safeToRepeat = method === 'GET' } = options
+  const {
+    method = 'GET',
+    body,
+    skipUnauthorizedHandler = false,
+    safeToRepeat = method === 'GET',
+    keepalive = false,
+  } = options
 
   let response: Response
   try {
@@ -123,6 +131,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      ...(keepalive ? { keepalive: true } : {}),
     })
   } catch (error) {
     // No response at all: offline, server down, DNS, or too slow. Not a reason to log anyone out.

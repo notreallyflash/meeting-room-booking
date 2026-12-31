@@ -35,6 +35,7 @@ export function AssigneePicker({
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const input = useRef<HTMLInputElement>(null)
+  const chosen = useRef<HTMLDivElement>(null)
   const search = useEmployeeSearch(query)
 
   useEffect(() => {
@@ -61,6 +62,8 @@ export function AssigneePicker({
     onChange({ id: option.id, name: option.id === me.id ? me.name : option.name })
     setTyped('')
     setOpen(false)
+    // The field is replaced by the chosen name: keep the keyboard's place, on "Change".
+    setTimeout(() => chosen.current?.querySelector('button')?.focus(), 0)
   }
 
   if (value) {
@@ -69,7 +72,10 @@ export function AssigneePicker({
         <span id={`${id}-label`} className="mb-1 block text-sm font-medium">
           {label}
         </span>
-        <div className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-line bg-surface-sunken pr-1 pl-3 sm:min-h-10">
+        <div
+          ref={chosen}
+          className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-line bg-surface-sunken pr-1 pl-3 sm:min-h-10"
+        >
           <span aria-labelledby={`${id}-label`} className="min-w-0 truncate">
             {value.id === me.id ? 'Me' : value.name}
           </span>

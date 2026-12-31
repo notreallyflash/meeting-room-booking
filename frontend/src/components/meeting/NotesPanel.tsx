@@ -67,6 +67,12 @@ export function NotesPanel({
         {notes.announcement}
       </span>
 
+      {notes.restored && (
+        <Alert className="mt-2">
+          These are the notes you had not saved when your session ended. They are being saved now.
+        </Alert>
+      )}
+
       {notes.failure && notes.status !== 'conflict' && (
         <Alert
           tone="error"
@@ -111,7 +117,8 @@ export function NotesPanel({
         onChange={(event) => notes.change(event.target.value)}
         onBlur={() => void notes.save()}
         // 16px text: comfortable to write in, and iOS does not zoom the page on focus.
-        className="mt-2 block min-h-72 w-full resize-none overflow-hidden rounded-md bg-transparent py-2 text-base leading-6 text-ink placeholder:text-muted focus-visible:outline-none"
+        // The app's ordinary focus outline is kept: the field must show when it has the keyboard.
+        className="-mx-2 mt-2 block min-h-72 w-[calc(100%+1rem)] resize-none overflow-hidden rounded-md bg-transparent px-2 py-2 text-base leading-6 text-ink placeholder:text-muted"
       />
       {notes.text.length >= COUNTER_FROM && (
         <p className="mt-1 text-xs text-muted">

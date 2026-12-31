@@ -76,10 +76,15 @@ function refreshAround(queryClient: QueryClient, kind?: ItemKind) {
   if (kind === undefined || kind === 'action') void queryClient.invalidateQueries({ queryKey: [ACTIONS_KEY] })
 }
 
-export function saveNotes(bookingId: string, notes: string, baseVersion: number) {
+/** Browsers cap the bodies of keepalive requests at 64 KiB in all; stay well under it. */
+const KEEPALIVE_MAX_CHARACTERS = 10_000
+
+export function saveNotes(bookingId: string, notes: string, baseVersion: number, whileLeaving = false) {
   return apiRequest<NotesSaved>(`/bookings/${bookingId}/workspace/notes`, {
     method: 'PUT',
     body: { notes, base_version: baseVersion },
+    // A save started as the tab is hidden or closed is allowed to finish.
+    keepalive: whileLeaving && notes.length <= KEEPALIVE_MAX_CHARACTERS,
   })
 }
 

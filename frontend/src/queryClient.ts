@@ -4,6 +4,7 @@ import { setUnauthorizedHandler } from './api/client'
 import type { Employee } from './api/types'
 import { verifySessionOnReturn } from './auth/sessionCheck'
 import { markSessionExpired } from './auth/sessionExpiry'
+import { dropDraftUnlessFor } from './components/meeting/heldDraft'
 
 /**
  * Creates the app's query client and connects it to the API layer.
@@ -41,6 +42,8 @@ export function createAppQueryClient(): QueryClient {
     if (session === undefined) return // still loading
     const id = session?.id ?? null
     if (currentEmployeeId !== undefined && id !== currentEmployeeId) clearEmployeeData(queryClient)
+    // Unsaved notes held across an expired session are for the same employee only.
+    if (id) dropDraftUnlessFor(id)
     currentEmployeeId = id
   })
 

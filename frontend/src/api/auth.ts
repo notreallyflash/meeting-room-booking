@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
+import { clearSessionExpired } from '../auth/sessionExpiry'
+import { dropDraft } from '../components/meeting/heldDraft'
 import { useEffect, useState } from 'react'
 import { ApiError, apiRequest, retryRead, retryReadDelay } from './client'
 import type {
@@ -80,6 +82,10 @@ export function useLogout() {
       apiRequest<void>('/auth/logout', { method: 'POST', skipUnauthorizedHandler: true }),
     // Whatever the server answered, forget everything about this employee locally.
     onSettled: () => {
+      // Logging out is a decision to leave: nothing is kept for later, and the sign-in
+      // screen has no ended session to explain.
+      dropDraft()
+      clearSessionExpired()
       queryClient.setQueryData(SESSION_KEY, null)
       clearEmployeeData(queryClient)
     },

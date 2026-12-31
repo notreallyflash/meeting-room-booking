@@ -4,10 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { BOOKINGS_KEY } from '../../api/bookings'
 import { ApiError, apiRequest, errorMessage } from '../../api/client'
 import { patchWorkspace, saveNotes, workspaceKey } from '../../api/meetings'
+import { wasSessionExpired } from '../../auth/sessionExpiry'
+import { dropDraft, holdDraft, peekDraft } from './heldDraft'
 import type { Workspace } from '../../api/types'
 
 /** How long after the last keystroke the notes are saved. */
 export const AUTOSAVE_DELAY_MS = 1_500
+/** Typing without a pause is still saved at least this often. */
+export const AUTOSAVE_MAX_WAIT_MS = 10_000
 /** Waits before a failed save is tried again by itself; after the last one, only on request. */
 export const RETRY_DELAYS_MS = [5_000, 15_000, 30_000]
 
@@ -32,24 +36,35 @@ const CANCELLED_MESSAGE = 'This booking was cancelled, so its notes can no longe
  * server and becomes a choice, never an overwrite. `unsaved` is true whenever leaving
  * the page would lose something, and `flush` saves now and reports whether it worked.
  */
-export function useNotesAutosave(bookingId: string, workspace: Workspace) {
+export function useNotesAutosave(bookingId: string, workspace: Workspace, employeeId: string) {
   const queryClient = useQueryClient()
-  const [text, setText] = useState(workspace.notes)
-  const [status, setStatus] = useState<NotesStatus>('saved')
+  // Notes this employee could not save before their session ended (heldDraft.ts).
+  const [restored] = useState(() => {
+    const draft = peekDraft(employeeId, bookingId)
+    return draft && draft.text !== workspace.notes && workspace.editable ? draft : null
+  })
+  const [text, setText] = useState(restored ? restored.text : workspace.notes)
+  const [status, setStatus] = useState<NotesStatus>(restored ? 'dirty' : 'saved')
+  /** Shown until the restored notes are saved or the employee decides otherwise. */
+  const [restoredNotice, setRestoredNotice] = useState(restored !== null)
   const [savedAt, setSavedAt] = useState(workspace.notes_saved_at)
   const [failure, setFailure] = useState<string | null>(null)
   const [other, setOther] = useState<{ notes: string; version: number } | null>(null)
   /** Said to screen readers when a save the employee asked for, or a recovery, succeeds. */
   const [announcement, setAnnouncement] = useState('')
 
-  const typed = useRef(workspace.notes)
+  const typed = useRef(restored ? restored.text : workspace.notes)
   const saved = useRef(workspace.notes)
-  const version = useRef(workspace.notes_version)
+  // Restored notes are saved over the version they were written on: if the notes were
+  // changed elsewhere meanwhile, that is a conflict to choose from, never an overwrite.
+  const version = useRef(restored ? restored.baseVersion : workspace.notes_version)
+  const dirtySince = useRef<number | null>(restored ? Date.now() : null)
   const inFlight = useRef<Promise<Outcome> | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const retries = useRef(0)
   const blocked = useRef(false) // conflict or cancelled: saving again by itself cannot help
   const alive = useRef(true)
+  const discarded = useRef(false) // the employee chose to leave without saving
   const saveRef = useRef<(announce?: boolean) => Promise<Outcome>>(() => Promise.resolve('saved'))
 
   const schedule = useCallback((delayMs: number) => {
@@ -63,6 +78,7 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
       if (inFlight.current) return inFlight.current.then(() => saveRef.current(announce))
       const sending = typed.current
       if (sending === saved.current) {
+        dirtySince.current = null
         if (!blocked.current) setStatus('saved')
         return Promise.resolve('saved')
       }
@@ -74,6 +90,7 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
         version.current = notesVersion
         saved.current = sending
         retries.current = 0
+        dirtySince.current = typed.current === sending ? null : Date.now()
         patchWorkspace(queryClient, bookingId, (current) => ({
           ...current,
           notes: sending,
@@ -97,7 +114,7 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
       const attempt = (async (): Promise<Outcome> => {
         const wasFailing = retries.current > 0
         try {
-          const answer = await saveNotes(bookingId, sending, version.current)
+          const answer = await saveNotes(bookingId, sending, version.current, document.visibilityState === 'hidden')
           return confirmed(answer.notes_version, answer.notes_saved_at, wasFailing)
         } catch (error) {
           if (error instanceof ApiError && error.status === 409) {
@@ -148,9 +165,40 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
 
   useEffect(() => {
     alive.current = true
+    // The held draft has been taken over by this page (or was not for it).
+    dropDraft()
+    if (restored) void saveRef.current(true)
     return () => {
       alive.current = false
       clearTimeout(timer.current)
+      // The page is going away with unsaved notes because the session ended (not because
+      // the employee chose to leave): keep them in memory for the same employee's return.
+      if (typed.current !== saved.current && !discarded.current && wasSessionExpired()) {
+        holdDraft({ employeeId, bookingId, text: typed.current, baseVersion: version.current })
+      }
+    }
+    // Once per mounted page: the page is keyed by booking and the shell by employee.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Things that happen outside the field: the tab is hidden or closed (save now, and let
+  // the request outlive the page), or the network comes back after a failed save.
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') void saveRef.current()
+    }
+    const onOnline = () => {
+      if (typed.current === saved.current || blocked.current) return
+      retries.current = 0
+      void saveRef.current()
+    }
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('pagehide', onHidden)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('pagehide', onHidden)
+      window.removeEventListener('online', onOnline)
     }
   }, [])
 
@@ -172,8 +220,15 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
       setText(value)
       if (blocked.current) return // a conflict stays on screen until it is resolved
       setStatus(value === saved.current ? 'saved' : 'dirty')
-      if (value === saved.current) clearTimeout(timer.current)
-      else schedule(AUTOSAVE_DELAY_MS)
+      if (value === saved.current) {
+        dirtySince.current = null
+        clearTimeout(timer.current)
+        return
+      }
+      // After a pause in typing, and during unbroken typing at least every ten seconds.
+      dirtySince.current ??= Date.now()
+      const waited = Date.now() - dirtySince.current
+      schedule(Math.max(0, Math.min(AUTOSAVE_DELAY_MS, AUTOSAVE_MAX_WAIT_MS - waited)))
     },
     [schedule],
   )
@@ -211,8 +266,16 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
     }))
     setText(other.notes)
     setOther(null)
+    setRestoredNotice(false)
+    dirtySince.current = null
     setStatus('saved')
   }, [bookingId, other, queryClient])
+
+  /** The employee chose to leave without saving: nothing is kept for later. */
+  const discard = useCallback(() => {
+    discarded.current = true
+    dropDraft()
+  }, [])
 
   const retry = useCallback(() => {
     retries.current = 0
@@ -226,11 +289,14 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
     failure,
     other,
     announcement,
+    /** True while notes put back after an expired session are waiting to be saved. */
+    restored: restoredNotice && status !== 'saved',
     unsaved: status !== 'saved',
     change,
     save,
     flush,
     retry,
+    discard,
     keepMine,
     loadOther,
   }

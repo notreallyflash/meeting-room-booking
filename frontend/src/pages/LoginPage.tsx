@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation } from 'react-router'
 import { useLogin, useRegistrationStatus } from '../api/auth'
 import { ApiError, errorMessage } from '../api/client'
 import { clearSessionExpired, wasSessionExpired } from '../auth/sessionExpiry'
+import { hasHeldDraft } from '../components/meeting/heldDraft'
 import { AuthLayout } from '../components/AuthLayout'
 import { SessionGate } from '../components/SessionGate'
 import { Alert } from '../components/ui/Alert'
@@ -77,7 +78,11 @@ function LoginForm({ registered }: { registered: boolean }) {
           <Alert tone="success">Your account is ready. Sign in with your new password.</Alert>
         )}
         {!registered && wasSessionExpired() && !failure && (
-          <Alert>Your session has ended. Please sign in again.</Alert>
+          <Alert>
+            Your session has ended. Please sign in again.
+            {hasHeldDraft() &&
+              ' The meeting notes you had not saved yet are kept while this page stays open, and are put back when you sign in. Closing or reloading the page discards them.'}
+          </Alert>
         )}
         {failure && <Alert tone="error">{failure}</Alert>}
         <TextField
