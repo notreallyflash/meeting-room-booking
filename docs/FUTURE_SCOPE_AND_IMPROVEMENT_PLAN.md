@@ -303,10 +303,10 @@ for it (section 8.3).
 |---|---|---|
 | Render | A free web service spins down after 15 minutes without inbound traffic; 750 free instance hours per workspace per month; "Other service types don't support Free instances"; cron jobs have a "minimum monthly charge of $1" ([render.com/docs/free](https://render.com/docs/free), [render.com/docs/cronjobs](https://render.com/docs/cronjobs); undated) | **No free scheduler exists on the host.** Anything periodic must run inside the web process while it is awake, or lazily on a request. This rules out reminders and timed auto-release at zero cost |
 | Render, keep-alive | The terms and acceptable-use policy do not mention it; the policy prohibits attempts to "bypass, circumvent, or defeat any access or usage restrictions" ([render.com/acceptable-use](https://render.com/acceptable-use), modified 2025-08-22) | The project already forbids keep-alive pinging (DEPLOYMENT section 8). This plan keeps that rule |
-| Neon | Free: 100 compute-unit hours per project per month, 1 GB storage, scale to zero after 5 minutes (cannot be disabled), "No credit card required"; when the allowance runs out, compute is suspended, not billed. History window 6 hours, "capped at 1 GB of history"; "1 manual snapshot", which never expires unless given an expiry; scheduled snapshots "are not available on the Free plan"; 10 branches per project. For `pg_dump`: "Use an unpooled connection string" ([plans](https://neon.com/docs/introduction/plans), updated 2026-12-23; [backup and restore](https://neon.com/docs/guides/backup-restore), updated 2026-12-18; [pg_dump guide](https://neon.com/docs/manage/backup-pg-dump), updated 2026-11-04) | The six-hour window limits point-in-time restore only; a snapshot, a branch or a dump persists independently (FS-2). Compute kept awake around the clock at the smallest size would use roughly 180 hours a month, above the allowance (this document's arithmetic; the minimum size was not confirmed). That is the reason for A4 and a second reason against keep-alive |
+| Neon | Free: 100 compute-unit hours per project per month, 1 GB storage, scale to zero after 5 minutes (cannot be disabled), "No credit card required"; when the allowance runs out, compute is suspended, not billed. History window 6 hours, "capped at 1 GB of history"; a count limit of "1 manual snapshot", beside the unqualified statement "Snapshot storage is billed at $0.09/GB-month" and, on the [pricing page](https://neon.com/pricing), "The table figures are per-project count limits, not free allowances"; scheduled snapshots "are not available on the Free plan"; 10 branches per project. For `pg_dump`: "Use an unpooled connection string" ([plans](https://neon.com/docs/introduction/plans), updated 2026-12-23; [backup and restore](https://neon.com/docs/guides/backup-restore), updated 2026-12-18; [pg_dump guide](https://neon.com/docs/manage/backup-pg-dump), updated 2026-11-04) | The six-hour window limits point-in-time restore only; a snapshot, a branch or a dump persists independently (FS-2). **Whether a Free-plan snapshot is charged is not confirmed either way, so none is recommended.** Compute kept awake around the clock at the smallest size would use roughly 180 hours a month, above the allowance (this document's arithmetic; the minimum size was not confirmed). That is the reason for A4 and a second reason against keep-alive |
 | Brevo | Free plan: 300 emails a day (search results only; the pricing and help pages could not be opened) | Enough for registration and password reset. Not enough to fan out reminders safely; another reason to leave them out |
 | GitHub, public repository | Standard hosted runners are free; Dependabot alerts and updates are on all plans; code scanning, secret scanning and push protection are "Available for public repositories by default"; scheduled workflows "can be delayed" and "are automatically disabled when no repository activity has occurred in 60 days" ([Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [security features](https://docs.github.com/en/code-security/getting-started/github-security-features), [workflow triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)) | FS-4 is free. Scheduled workflows are too imprecise for reminders and fail silently after inactivity, so they are not a substitute scheduler |
-| Google OAuth | An external app with "a publishing status of 'Testing' is issued a refresh token expiring in 7 days"; a token unused for six months also expires ([OAuth 2.0 overview](https://developers.google.com/identity/protocols/oauth2)). User type, publishing status, the 100 listed test users and the unverified-app warning: [Manage App Audience](https://support.google.com/cloud/answer/15549945). The cap of "100 new users in total" for unverified apps, and the kinds of app that need no verification: [Unverified apps](https://support.google.com/cloud/answer/7454865). What verification of a sensitive scope asks for: [Sensitive and restricted scope verification](https://support.google.com/cloud/answer/13464321). Scope list, without categories: [Calendar API scopes](https://developers.google.com/workspace/calendar/api/auth). All undated | Confirms G1 from Google's own documentation. The remedy is a choice of user type and publishing status, not code, and **publishing is not the same as verification** (FS-1) |
+| Google OAuth | An external app with "a publishing status of 'Testing' is issued a refresh token expiring in 7 days"; a token unused for six months also expires ([OAuth 2.0 overview](https://developers.google.com/identity/protocols/oauth2)). User type, publishing status, the 100 listed test users and the unverified-app warning: [Manage App Audience](https://support.google.com/cloud/answer/15549945). The cap of "100 new users in total" for unverified apps, and the kinds of app that need no verification: [Unverified apps](https://support.google.com/cloud/answer/7454865). What verification of a sensitive scope asks for: [Sensitive and restricted scope verification](https://support.google.com/cloud/answer/13464321). Personal mode: [Get started with the Google Auth Platform](https://support.google.com/cloud/answer/15544987) and [When is verification not needed](https://support.google.com/cloud/answer/13464323). Scope list, without categories: [Calendar API scopes](https://developers.google.com/workspace/calendar/api/auth). All undated | Confirms G1 from Google's own documentation. The remedy is a choice of user type and publishing status, not code, and **publishing is not the same as verification** (FS-1) |
 | Google Calendar API | The standard tier is "Enabled by default at no cost"; quotas of 10,000 requests a minute per project. The quota page is reported to describe a paid "Scaled Tier" from 1 April 2027 above 1,000,000 requests a day on a linked billing account ([quota guide](https://developers.google.com/workspace/calendar/api/guides/quota)). The event-insert reference says "We cannot guarantee that ID collisions will be detected at event creation time" | Atrium uses a few hundred requests a day at most. The 2027 change was reported by the fetch tool and **should be re-read by the owner**; with no billing account linked to the Cloud project it cannot charge. The collision caveat matches the "best effort" wording already in the roadmap |
 | Calendar feeds | Outlook refreshes a subscribed calendar about every 3 hours and it "can take more than 24 hours" ([Microsoft support](https://support.microsoft.com/en-us/office/import-or-subscribe-to-a-calendar-in-outlook-com-or-outlook-on-the-web-cff1429c-5af6-41ec-a5b4-74f2c278e98c)) | A personal `.ics` feed would lag by hours and its URL acts as a credential. Not worth building while the shared calendar exists |
 
@@ -339,7 +339,8 @@ listed in section 6.3, read on 2026-12-31.
 - **User type** says who may authorise the app. *Internal* is available only to a
   project "associated with a Google Cloud Organization" and limits authorisation "to
   members of the organization". *External* is "available to any user with a Google
-  Account".
+  Account". *Personal* limits authorisation "exclusively to the single Google Account
+  that created the application".
 - **Publishing status** applies to External apps. In *Testing*, only "up to 100 test
   users listed in the OAuth consent screen" may authorise, and "Authorizations by a test
   user will expire seven days from the time of consent", refresh token included. *In
@@ -367,31 +368,97 @@ What this means for Atrium:
 | Route | What it needs | Verification | Warning | Expected effort |
 |---|---|---|---|---|
 | A. Internal | The Cloud project belongs to the organisation's Google Cloud Organization, and the calendar's account is a member of it | Not needed | None | Low, **if** such an organisation exists. Otherwise not available |
-| B. External, In production, unverified | A change of publishing status in the console | Not done | Shown to the owner at sign-in | Low to do; **the outcome is unconfirmed** (see below) |
+| B. External, In production, unverified | A change of publishing status in the console, on the existing project | Not done | Shown to the owner at sign-in | Low to do; **the outcome is unconfirmed** (see below) |
 | C. External, In production, verified | A domain the organisation owns and can verify, a hosted privacy policy and homepage, a justification and a demonstration video, then Google's review | Done | None | Medium to high; elapsed time is Google's, not ours |
+| D. Personal mode | A **new** Cloud project created by the Google account that owns the shared calendar, with a new Desktop client and a new token | Not needed | None | Low to medium: a replacement of the client and token, rehearsed first |
+
+**Route D, Personal mode, in detail.** The roadmap records that Personal mode "is not
+being pursued now" (D7, 2026-12-14). It is assessed here because it answers the weekly
+expiry directly; taking it up would need that position changed by a new decision.
+
+*What Google states* ([Get started with the Google Auth Platform](https://support.google.com/cloud/answer/15544987),
+[Manage App Audience](https://support.google.com/cloud/answer/15549945),
+[When is verification not needed](https://support.google.com/cloud/answer/13464323)):
+
+- Personal-mode apps "are not subject to the OAuth user cap or 7-day test user token
+  expiration", "do not require OAuth app verification", and "you will not encounter the
+  unverified app warning screen when authorizing your own account".
+- "Only the Google Account that created the Personal mode application can sign in or
+  authorize scopes for its OAuth clients." Other accounts, "even if added as Owners or
+  Editors on the same Google Cloud project, cannot authorize the app".
+- "existing External or Internal applications cannot be switched to Personal".
+  "Personal mode is a one-time selection when configuring a new application." The
+  onboarding page creates a new project and an OAuth client in one step, and "Desktop
+  app" is one of the client types offered, which is the type Atrium's helper uses.
+
+*Can the shared calendar owner's account create and own the project?* It has to be that
+account and no other. Two rules meet here: only the project's creator can authorise, and
+Atrium's scope reaches only calendars the authorising account owns. So the account that
+owns the shared calendar must itself create the Personal-mode project. A project created
+by the developer's own account could never be authorised by the calendar's account.
+Nothing in Google's pages prevents an ordinary Google account from creating such a
+project, and no page read mentions a charge or a billing account. **Not confirmed
+here:** which account created today's production project, whether the calendar owner's
+account is a consumer or a Workspace account (Google notes that a Workspace
+administrator may need to allow some services), and whether that account may create
+Cloud projects at all.
+
+*Implications of replacing the existing client and token.* The existing project cannot
+be converted, so route D replaces it:
+
+1. A new OAuth client file replaces the secret file in the host's settings, and a new
+   refresh token replaces the stored one, by the existing renewal procedure
+   (DEPLOYMENT section 11) run with the new client file. One redeploy. The calendar,
+   its id and the three setting names stay the same.
+2. Sync is interrupted only between the old token's expiry and the redeploy. Bookings
+   made meanwhile wait as pending and are retried.
+3. The old token and client are left alone until the new ones have run cleanly, then
+   the old client is deleted so that no unused credential remains.
+4. **One technical risk to rehearse.** Atrium marks each event with the booking's id in
+   a *private* extended property, and after a refused duplicate create it accepts the
+   existing event only if that mark is present. If Google scopes private properties to
+   the client that wrote them, events written through the old client could fail that
+   check after the switch and be marked `failed` for a retry. This is **not confirmed**
+   in either direction and was not tested. It must be tried on the spare account and
+   throwaway calendar (roadmap GC1) before production.
+5. **The integration becomes tied to one account for good.** Nobody else can ever
+   authorise it, so that account's password, recovery options and second factor become
+   an operational dependency. If it is an individual's account, that sits badly with
+   D17's aim of company ownership; if it is a role account the organisation controls,
+   it fits.
+6. What Google does not state: that Personal-mode refresh tokens never expire. Only the
+   seven-day Testing rule is excluded. The general rules still apply, including expiry
+   after six months without use, which Atrium's constant use avoids.
+
+**Conclusion on route D:** it is the best match for how Atrium actually signs in (one
+account, one calendar), it removes the expiry, the warning and verification together,
+and it costs nothing. It is viable **only if** the calendar owner's account creates the
+project, and it should be adopted only after the rehearsal in step 4 and a decision that
+reverses "not being pursued".
 
 | | |
 |---|---|
 | Problem | The OAuth app is External and in Testing, so the refresh token expires seven days after each sign-in and sync fails until the owner reconnects |
 | Evidence | Roadmap sections 7.2 and 13 (D7, D17); DEPLOYMENT sections 11 and 13; Google's documentation (section 6.3) |
 | Why it matters | The integration is unreliable by design, and its reliability depends on one person's calendar reminder |
-| Proposal | Decide ownership (D17), then choose a route in this order of preference: **A** if the organisation has a Google Cloud Organization; otherwise **B**, tested before it is relied on; **C** only if B does not hold. The route itself is D7 |
+| Proposal | Decide ownership (D17), then choose a route in this order of preference: **A** if the organisation has a Google Cloud Organization; otherwise **D** if the calendar owner's account can create the project and the rehearsal passes; otherwise **B**, tested before it is relied on; **C** last. The route itself is D7 |
 | Benefit | Removes a weekly manual task and the most likely cause of sync failure |
-| Complexity | **Low to medium, and not known until the route is chosen.** Route A or B is a console change plus one sign-in. Route C is a small project of its own. Moving to a different Cloud project or a different calendar account adds work (below) |
-| Dependencies and risks | (1) Supervisor decision on ownership. (2) Whether the organisation has a Google Cloud Organization at all: unknown here. (3) **Route B is unconfirmed:** Google's pages state the seven-day expiry for Testing and do not state what an unverified app In production receives, so B must be proven by observation, not assumed. (4) A new Cloud project or OAuth client means a new client file and token in the host's settings, by the existing procedure. (5) The scope covers only calendars the signing-in account owns, so a change of account means a new shared calendar, and the events already written stay in the old one (inferred from the scope's description; it touches D8). (6) Route C needs a public privacy policy and a verified domain; whether the organisation has them is unknown |
-| Zero-cost approach | Routes A and B are console settings and cost nothing. Route C is free **only if** the organisation already has a domain and somewhere to host two pages; Google's pages state no fee for sensitive-scope verification, and none was confirmed. No route needs a billing account on the Cloud project; confirm none is linked |
+| Complexity | **Low to medium, and not known until the route is chosen.** Route A or B is a console change plus one sign-in. Route D is a new project, client and token, a rehearsal and one redeploy. Route C is a small project of its own |
+| Dependencies and risks | (1) Supervisor decision on ownership. (2) Whether the organisation has a Google Cloud Organization at all: unknown here. (3) **Route B is unconfirmed:** Google's pages state the seven-day expiry for Testing and do not state what an unverified app In production receives, so B must be proven by observation, not assumed. (4) **Route D** needs the calendar owner's account to create the project, a changed decision on Personal mode, and the rehearsal of the private-property question above; it ties the integration to that one account. (5) Any route that changes the signing-in account means a new shared calendar, and the events already written stay in the old one (inferred from the scope's description; it touches D8). Route D does not change the account. (6) Route C needs a public privacy policy and a verified domain; whether the organisation has them is unknown |
+| Zero-cost approach | Routes A, B and D are console settings and cost nothing; no page read mentions a charge or a billing account for Personal mode, and none is to be linked. Route C is free **only if** the organisation already has a domain and somewhere to host two pages; Google's pages state no fee for sensitive-scope verification, and none was confirmed |
 | Success | Sync still reports `ok` on day 8 and day 14 after a sign-in, with no renewal in between |
-| Decision needed | **Yes: supervisor (D7, D17)** |
+| Decision needed | **Yes: supervisor (D7, D17).** Route D also needs the 2026-12-14 position on Personal mode changed |
 
 #### FS-2. A backup and one rehearsed restore
 
-The database host offers three different things, and only one of them is time-limited.
-Facts are from the host's documentation listed in section 6.3, read on 2026-12-31.
+The database host offers several different things, and only one of them is
+time-limited. Facts are from the host's documentation listed in section 6.3, read on
+2026-12-31.
 
 | Mechanism | What it is | On the free plan | State recorded for Atrium |
 |---|---|---|---|
 | Point-in-time restore ("history window") | Rolls the production branch back to any moment inside the window. Change records "that fall outside the configured history window are automatically removed" | 6 hours, "capped at 1 GB of history" | Available, and the only mechanism in use |
-| Manual snapshot | "Snapshots capture the state of your branch at a point in time". "Manual snapshots never expire unless you give them an expiration" | "1 manual snapshot". Scheduled snapshots "are not available on the Free plan" | None recorded |
+| Manual snapshot | "Snapshots capture the state of your branch at a point in time". "Manual snapshots never expire unless you give them an expiration" | A count limit of "1 manual snapshot". **Not confirmed to be free: see below** | None recorded. **Not recommended** |
 | Branch | A copy-on-write clone that persists until deleted; up to 10 per project | Available | `backup-before-0012` exists at revision 0004 and predates everything written since |
 | Independent backup (`pg_dump`) | A file held outside the host. The host documents it and says to use "an unpooled connection string" | Not a plan feature; always possible | None recorded |
 
@@ -402,18 +469,43 @@ records show no such copy more recent than the pre-migration branch, so today a 
 noticed after six hours could be undone only by returning to a state that predates the
 current data. That is a gap in practice, not a limit of the platform.
 
+**Can a manual snapshot generate a charge on the free plan? Conclusion: it is not
+confirmed to be free, so none is to be created.** The host's pages disagree with
+themselves on the point ([pricing](https://neon.com/pricing) and
+[plans](https://neon.com/docs/introduction/plans), both updated 2026-12-23;
+[backup and restore](https://neon.com/docs/guides/backup-restore), updated 2026-12-18):
+
+- The plan table's Free column says "1 manual snapshot" and shows no price; the paid
+  columns say "100 manual snapshots, $0.09/GB-month".
+- The same pages state without naming a plan: "Snapshot storage is billed at
+  $0.09/GB-month."
+- The pricing page adds: "Snapshots are billed at $0.09/GB-month for both manual and
+  scheduled storage. The table figures are per-project count limits, not free
+  allowances."
+- The same pages say the Free plan "is permanent (not a trial); no credit card
+  required" and that "On the Free plan, there is no monthly cost". No page read says
+  that a Free-plan snapshot is free, and none says that it is charged.
+
+Read strictly, "1 manual snapshot" is a limit on how many may exist, not a promise that
+its storage costs nothing. A project with no payment card on file probably cannot be
+billed at all, but that is an inference and not something the host states. Under this
+project's rule that spending is zero without exception, an inference is not enough.
+**A manual snapshot is therefore not part of this proposal.** It could be reconsidered
+only on a written statement from the host that snapshot storage on the Free plan is not
+charged, and that is the owner's to obtain; nothing here asks for it to be tried.
+
 | | |
 |---|---|
 | Problem | No copy of production newer than the pre-migration branch is recorded, no backup is scheduled, and no restore has ever been rehearsed |
 | Evidence | Runbook "Operational gaps"; DEPLOYMENT section 13; section 6.3. **The current state of snapshots and branches needs owner verification** |
 | Why it matters | Bookings and the audit trail are the organisation's record. A restore that has never been rehearsed is not known to work |
-| Proposal | Two layers. **Layer 1, on the host:** one manual snapshot, replaced on a regular day and before any risky operation. **Layer 2, independent:** an owner-run `pg_dump` over a direct connection, encrypted, kept in secure storage the organisation already controls. Then one restore rehearsed into a throwaway branch or a local database. All of it written as a reviewed procedure in DEPLOYMENT.md |
+| Proposal | An owner-run `pg_dump` over a direct connection, encrypted, kept in secure storage the organisation already controls, on a regular day and before any risky operation. Then one restore rehearsed into a local database. All of it written as a reviewed procedure in DEPLOYMENT.md. **No snapshot is created** |
 | Benefit | Recovery no longer depends on noticing a problem within six hours, and the restore is known to work |
 | Complexity | Low. A procedure, not a feature |
-| Dependencies and risks | **Layer 2 depends on secure, organisation-controlled storage already existing** (see the next row). The dump contains names, email addresses and password hashes, so who can read it is a decision. Production access is owner-only (roadmap rule 6). A single snapshot is one restore point, not a history: replacing it discards the previous one. Whether a snapshot counts against the plan's 1 GB of storage is not stated in the host's documentation. A scheduled GitHub workflow could run the dump for nothing, but it would put the database address in the secrets of a public repository and stops silently after 60 days without activity; it is not recommended |
-| Zero-cost approach | Layer 1 uses the plan's own allowance. `pg_dump` is part of PostgreSQL, and encryption uses a tool the organisation already has. **Layer 2 is free only if suitable storage already exists.** No storage, subscription or service is to be bought or signed up for. If no such storage exists, do layer 1 alone, record the remaining risk, and take the question to the supervisor. An individual's personal device or personal cloud account is not organisation-controlled storage |
-| Success | A dated restore rehearsal is recorded, with row counts matching the source; the procedure names where each copy is kept and who can read it |
-| Decision needed | **Yes: owner (procedure); supervisor (where a copy may be kept, and whether layer 1 alone is acceptable if no storage exists)** |
+| Dependencies and risks | **The proposal depends on secure, organisation-controlled storage already existing** (see the next row). The dump contains names, email addresses and password hashes, so who can read it is a decision. Production access is owner-only (roadmap rule 6). A scheduled GitHub workflow could run the dump for nothing, but it would put the database address in the secrets of a public repository and stops silently after 60 days without activity; it is not recommended |
+| Zero-cost approach | `pg_dump` is part of PostgreSQL, encryption uses a tool the organisation already has, and the rehearsal uses a local database. **It is free only if suitable storage already exists.** No storage, subscription or service is to be bought or signed up for, and no snapshot is to be created. If no such storage exists, nothing is built: the remaining risk is recorded and the question goes to the supervisor. An individual's personal device or personal cloud account is not organisation-controlled storage |
+| Success | A dated restore rehearsal is recorded, with row counts matching the source; the procedure names where the copy is kept and who can read it; nothing was spent |
+| Decision needed | **Yes: owner (procedure); supervisor (where a copy may be kept, and what to accept if no storage exists)** |
 
 #### FS-3. Verify two production settings that decide who can sign in
 
@@ -704,11 +796,17 @@ refused at registration, or registration answers that it is off.
    (D17).
 2. Owner establishes whether the organisation has a Google Cloud Organization, and
    reads the scope's category in the Cloud console.
-3. A route is chosen (D7): A if Internal is possible; otherwise B.
-4. Owner applies it and signs in once with the existing helper.
-5. **For route B, a two-week observation before it is relied on.** If sync stops again
+3. Owner establishes which Google account owns the shared calendar, whether it may
+   create a Cloud project, and which account created the current one.
+4. A route is chosen (D7): A if Internal is possible; otherwise D if the calendar
+   owner's account can create the project; otherwise B.
+5. **For route D, a rehearsal first** on the spare account and throwaway calendar: a
+   Personal-mode project, an event written through an old client, then the duplicate
+   and deletion checks through the new one.
+6. Owner applies the route and signs in once with the existing helper.
+7. **For route B, a two-week observation before it is relied on.** If sync stops again
    after seven days, B has failed and the choice returns to the supervisor with route C.
-6. Roadmap D7 and D17, and DEPLOYMENT sections 11 and 13, are updated.
+8. Roadmap D7 and D17, and DEPLOYMENT sections 11 and 13, are updated.
 
 Acceptance: health reports `calendar_sync: ok` on day 8 and day 14 after the sign-in
 with no renewal; the weekly row is removed from the routine checklist only after that
@@ -716,14 +814,14 @@ observation; no billing account is linked to the project.
 
 **FS-2. Backup and restore**
 
-1. Owner records what exists today: snapshots and branches on the host.
+1. Owner records what exists today on the host, by reading only: branches, and any
+   snapshot already there. No snapshot is created.
 2. Supervisor confirms whether secure, organisation-controlled storage already exists
-   for an encrypted dump, and who may read it. If none exists, layer 2 is not done and
-   the remaining risk is recorded.
-3. A reviewed procedure is added to DEPLOYMENT.md: the manual snapshot (layer 1) and,
-   where storage exists, `pg_dump` over a direct, not pooled, connection (layer 2).
-4. One restore is rehearsed into a throwaway branch or a local database; row counts are
-   compared.
+   for an encrypted dump, and who may read it. If none exists, the proposal stops here
+   and the remaining risk is recorded.
+3. A reviewed procedure is added to DEPLOYMENT.md: `pg_dump` over a direct, not pooled,
+   connection, encrypted, to that storage.
+4. One restore is rehearsed into a local database; row counts are compared.
 5. The runbook's backup gap is updated to point at the procedure.
 
 Acceptance: a dated rehearsal record exists; the restored copy has the same row counts
@@ -789,8 +887,8 @@ never rescued by paying.
 
 | Proposal | Free on the condition that | If the condition does not hold |
 |---|---|---|
-| FS-1 | Route A or B works. Route C is free only if the organisation already owns a domain it can verify and can host a privacy policy and homepage; Google's pages state no verification fee, and none was confirmed. No billing account is linked to the Cloud project | Stay on the weekly renewal and return the choice to the supervisor |
-| FS-2 | Secure storage that the organisation already controls is available for an encrypted dump. The host's single free manual snapshot needs no condition, though whether it counts against the 1 GB of storage is not stated | Do the snapshot layer only and record the remaining risk. Buy no storage |
+| FS-1 | Route A, B or D works. All three are console settings; no page read mentions a charge or a billing account for Personal mode. Route C is free only if the organisation already owns a domain it can verify and can host a privacy policy and homepage; Google's pages state no verification fee, and none was confirmed. No billing account is linked to the Cloud project | Stay on the weekly renewal and return the choice to the supervisor |
+| FS-2 | Secure storage that the organisation already controls is available for an encrypted dump. **A manual snapshot on the database host is excluded:** whether it is charged on the Free plan is not confirmed either way | Build nothing and record the remaining risk. Buy no storage and create no snapshot |
 | FS-4 | The repository stays **public**. Free hosted runners and free code scanning, secret scanning and push protection are stated for public repositories (section 6.3). PR #8 asks the supervisor whether `DEPLOYMENT.md` should stay public | If the repository is made private, re-check each feature's terms first. Dependabot is on all plans; the scanning features may not be |
 | FS-6 | Production email is already configured, and reset emails stay inside the mail provider's free daily allowance. The 300-a-day figure is from search results only | Confirm the allowance before building. If it cannot be met, password reset becomes an administrator action in the app instead of an email |
 | FS-8 | Only for its optional email on an office cancellation: the same mail allowance as FS-6. Changing a booking itself has no condition | Leave the email out |
@@ -835,7 +933,7 @@ never rescued by paying.
 
 | Decision | Who | Unblocks | Note |
 |---|---|---|---|
-| D7, D17: Google OAuth user type, publishing status and ownership | Supervisor | FS-1 | Needs two facts first: whether the organisation has a Google Cloud Organization, and the scope's category as the console shows it. Publishing does not verify the app |
+| D7, D17: Google OAuth user type, publishing status and ownership | Supervisor | FS-1 | Needs three facts first: whether the organisation has a Google Cloud Organization; the scope's category as the console shows it; and which account owns the shared calendar and whether it may create a project. Publishing does not verify the app. Personal mode (route D) would reverse the position recorded on 2026-12-14 |
 | Backup procedure, and whether secure organisation-controlled storage already exists for a dump | Owner; supervisor for the storage | FS-2 | New; not yet numbered in the roadmap. Nothing is to be bought |
 | **Owner verification of the registration domain list and the client-address settings**; then D15, the onboarding policy | Owner, now; supervisor for D15 | FS-3 | First task in this plan. Unverified until the owner checks production |
 | D4, D6: employee management scope and password reset | Owner and supervisor | FS-6 | This plan recommends self-service reset by email plus admin deactivate and reactivate, with role grants staying outside the app |
@@ -911,8 +1009,13 @@ for administrators.
    does not show it; DEPLOYMENT.md records it as sensitive); what refresh token an
    unverified External app receives once In production; whether Google charges for
    sensitive-scope verification; whether the organisation has a Google Cloud
-   Organization; whether a manual snapshot counts against the database host's 1 GB of
-   storage, and what snapshots or branches exist there today; Brevo's pricing and help pages (the 300-a-day limit is from search
+   Organization; **whether a manual snapshot on the database host's Free plan can be charged** (its
+   pages neither confirm nor exclude it; treated as not free), whether one counts
+   against the 1 GB of storage, and what snapshots or branches exist there today; for
+   Personal mode: which account created the current Cloud project, whether the calendar
+   owner's account may create one, which scopes Personal mode allows (Calendar is not
+   named), whether its refresh tokens ever expire, and whether private extended
+   properties written through one OAuth client are readable through another; Brevo's pricing and help pages (the 300-a-day limit is from search
    results); the reported Google Calendar "Scaled Tier" pricing from 1 April 2027;
    Google's verification requirements for publishing an External app; which FullCalendar
    plugins are premium; Playwright's licence text; the minimum compute size on the
