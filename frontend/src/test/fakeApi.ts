@@ -5,6 +5,7 @@
  */
 
 import { vi } from 'vitest'
+import { SESSION_MARKER_KEY } from '../auth/sessionMarker'
 import type {
   AdminBooking,
   AdminRoom,
@@ -668,12 +669,27 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     expireSession() {
       state.loggedIn = false
     },
-    /** Another tab in the same browser signs in as someone else: the cookie changes. */
+    /**
+     * Another tab in the same browser signs in as someone else: the cookie changes, and
+     * that tab's sign-in leaves a new session marker (auth/sessionMarker.ts).
+     */
     switchEmployeeElsewhere(employee: Employee) {
       state.loggedIn = true
       state.employee = employee
+      sessionChangedElsewhere()
     },
   }
 }
 
 export type FakeApi = ReturnType<typeof createFakeApi>
+
+let markersElsewhere = 0
+
+/**
+ * What a sign-in or sign-out in another tab of the same browser leaves behind: a new
+ * session marker in the storage every tab shares (auth/sessionMarker.ts).
+ */
+export function sessionChangedElsewhere(): void {
+  markersElsewhere += 1
+  localStorage.setItem(SESSION_MARKER_KEY, `another-tab-${markersElsewhere}`)
+}

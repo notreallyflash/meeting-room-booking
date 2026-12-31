@@ -1,7 +1,9 @@
 import { focusManager, type QueryClient } from '@tanstack/react-query'
+import { useSyncExternalStore } from 'react'
 import { SESSION_KEY } from '../api/auth'
 import type { Employee } from '../api/types'
 import { markSessionExpired } from './sessionExpiry'
+import { currentSessionMarker, rememberSessionMarker, sessionMayHaveChangedElsewhere } from './sessionMarker'
 
 /**
  * Confirms who is signed in whenever the employee comes back to this tab or
@@ -12,8 +14,12 @@ import { markSessionExpired } from './sessionExpiry'
  *
  * 1. TanStack Query is told the window is not focused, so nothing that refreshes
  *    on focus (the schedule) can start yet.
- * 2. /auth/me is asked again. While that is in flight the protected pages show
- *    the loading state instead of their data (see ProtectedLayout).
+ * 2. /auth/me is asked again, every time. While that is in flight the protected
+ *    pages show the loading state instead of their data (see ProtectedLayout),
+ *    unless it is certain that no tab of this browser has signed anyone in or out
+ *    since the last confirmed check (auth/sessionMarker.ts). Then what is on screen
+ *    still belongs to whoever the cookie belongs to, and it stays visible: an
+ *    ordinary return to the tab does not blank the page.
  * 3. Only once /auth/me has answered is the window marked focused, so queries
  *    that refresh on focus run after the identity is known, never alongside it.
  *    A different employee clears the cache and remounts the pages (queryClient.ts,
@@ -34,6 +40,28 @@ import { markSessionExpired } from './sessionExpiry'
 
 type Outcome = 'confirmed' | 'failed'
 
+// Whether the check in flight might find a different employee (or none): another tab
+// signed someone in or out, or that cannot be ruled out. Module state, read by
+// ProtectedLayout through useIdentityInDoubt; set only by verifySessionOnReturn.
+let inDoubt = false
+const doubtListeners = new Set<() => void>()
+
+function setInDoubt(value: boolean): void {
+  if (inDoubt === value) return
+  inDoubt = value
+  doubtListeners.forEach((listener) => listener())
+}
+
+function subscribeToDoubt(listener: () => void): () => void {
+  doubtListeners.add(listener)
+  return () => doubtListeners.delete(listener)
+}
+
+/** True while the pages must stay hidden during a session check (see step 2 above). */
+export function useIdentityInDoubt(): boolean {
+  return useSyncExternalStore(subscribeToDoubt, () => inDoubt)
+}
+
 /** Whether this browser window has focus (assumed so where the browser cannot say). */
 function windowHasFocus(): boolean {
   return typeof document.hasFocus === 'function' ? document.hasFocus() : true
@@ -47,6 +75,9 @@ export function verifySessionOnReturn(queryClient: QueryClient): void {
   // (side by side with another) without being active, so this is tracked from
   // focus and blur, separately from document visibility.
   let windowActive = windowHasFocus()
+  // The marker as the page loads, before its first /auth/me: that answer confirms it.
+  rememberSessionMarker(currentSessionMarker())
+  setInDoubt(false)
 
   /**
    * Focus refreshes may only resume in a window that is active and visible right
@@ -100,9 +131,20 @@ export function verifySessionOnReturn(queryClient: QueryClient): void {
     const arrive = () => {
       windowActive = true
       setFocusedByListener(false) // hold focus refreshes until the identity is confirmed
-      checking ??= confirmIdentity().finally(() => {
-        checking = null
-      })
+      // Decided now, before anything is asked or rendered: hide the pages unless nothing
+      // can have changed. A return during a check already in flight decides again.
+      setInDoubt(sessionMayHaveChangedElsewhere())
+      if (!checking) {
+        const marker = currentSessionMarker() // read before /auth/me is asked
+        checking = confirmIdentity()
+          .then((outcome) => {
+            if (outcome === 'confirmed') rememberSessionMarker(marker)
+            return outcome
+          })
+          .finally(() => {
+            checking = null
+          })
+      }
       void checking.then(settle)
     }
     const onVisibilityChange = () => {

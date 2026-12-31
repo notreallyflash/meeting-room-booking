@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { expect, test } from 'vitest'
+import { SESSION_MARKER_KEY } from '../auth/sessionMarker'
 import { createFakeApi, LAYLA, PASSWORD } from './fakeApi'
 import { renderApp } from './renderApp'
 
@@ -101,15 +102,20 @@ test('a network failure during login is reported as such, not as bad credentials
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server')
 })
 
-test('nothing about the session is written to browser storage', async () => {
+test('nothing about the session or the employee is written to browser storage', async () => {
   createFakeApi({ loggedIn: false })
   const { user } = renderApp('/login')
 
   await signIn(user)
   await screen.findByRole('heading', { name: /Sunday 6 December 2026/ })
 
-  expect(localStorage).toHaveLength(0)
+  // The one thing stored is a random marker that says "someone signed in or out here":
+  // no token, no employee, nothing the server accepts (auth/sessionMarker.ts).
   expect(sessionStorage).toHaveLength(0)
+  expect(Object.keys(localStorage)).toEqual([SESSION_MARKER_KEY])
+  const marker = localStorage.getItem(SESSION_MARKER_KEY)!
+  expect(marker).toMatch(/^[a-z0-9]+-[a-z0-9]+$/)
+  for (const secret of [LAYLA.id, LAYLA.email, LAYLA.full_name, PASSWORD]) expect(marker).not.toContain(secret)
 })
 
 test('every request sends cookies and none carries a token header', async () => {

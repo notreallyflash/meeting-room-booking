@@ -1,34 +1,45 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 import { useSession } from '../api/auth'
+import { useIdentityInDoubt } from '../auth/sessionCheck'
 import { AppShell } from './AppShell'
 import { SessionGate, SessionLoading } from './SessionGate'
 
 /**
  * Everything inside requires a signed-in employee; others are sent to the login screen.
  *
- * While the session is being re-checked (the employee came back to the tab, see
- * auth/sessionCheck.ts), the pages are hidden behind the loading state: they may
- * belong to someone who is no longer signed in. They stay mounted, so if it is
- * still the same employee they reappear at once without reloading anything, at the
- * scroll position the employee left them (see useScrollKeptWhileHidden).
+ * The session is re-checked every time the employee comes back to the tab (see
+ * auth/sessionCheck.ts). What happens to the pages meanwhile depends on whether
+ * someone else could now be signed in:
+ *
+ * - Nobody has signed in or out in any tab of this browser since the last check
+ *   (the usual case): the pages stay as they are, visible and usable, with focus
+ *   and scroll untouched. The check still runs; a session that has ended still
+ *   signs out, and a failed check still replaces the pages with its error.
+ * - Otherwise, or when that cannot be known: the pages are hidden behind the
+ *   loading state, because they may belong to someone who is no longer signed in.
+ *   They stay mounted, so if it is still the same employee they reappear at once
+ *   without reloading anything, at the scroll position the employee left them
+ *   (see useScrollKeptWhileHidden).
+ *
  * The shell is keyed by employee, so a different employee always gets freshly
  * mounted pages and never sees what the previous one had on screen.
  */
 export function ProtectedLayout() {
   const location = useLocation()
   const session = useSession()
-  const verifying = session.isFetching && !session.isPending
+  const inDoubt = useIdentityInDoubt()
+  const concealed = inDoubt && session.isFetching && !session.isPending
   const pages = useRef<HTMLDivElement>(null)
-  useScrollKeptWhileHidden(verifying, session.data?.id ?? null, pages)
+  useScrollKeptWhileHidden(concealed, session.data?.id ?? null, pages)
 
   return (
     <SessionGate>
       {(employee) =>
         employee ? (
           <>
-            {verifying && <SessionLoading />}
-            <div ref={pages} hidden={verifying} inert={verifying}>
+            {concealed && <SessionLoading />}
+            <div ref={pages} hidden={concealed} inert={concealed}>
               <AppShell key={employee.id} employee={employee}>
                 <Outlet />
               </AppShell>

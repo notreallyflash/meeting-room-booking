@@ -14,6 +14,7 @@ if (!HTMLDialogElement.prototype.showModal) {
 
 afterEach(() => {
   cleanup()
+  localStorage.clear() // the session marker (auth/sessionMarker.ts): each test starts without one
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
