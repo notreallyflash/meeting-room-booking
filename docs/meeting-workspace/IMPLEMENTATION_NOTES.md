@@ -1,10 +1,13 @@
 # Atrium Meeting Workspace: implementation notes
 
 **Status: implemented on the feature branch `feat/atrium-meeting-workspace`. Not merged,
-not deployed, not available in production.** Nothing here has run against the production
+not deployed, not available in production.** The later review, with its fixes, the
+current test counts and the release assessment, is in
+[RELEASE_READINESS_REVIEW.md](RELEASE_READINESS_REVIEW.md); the counts in section 5 below
+are those of the first build. Nothing here has run against the production
 database, Google Calendar or the email provider.
 
-This records what was built on 2027-01-02, where it differs from
+This records what was built on 2026-12-31 (the sprint's implementation phase), where it differs from
 [the design](DESIGN_AND_PERMISSIONS.md) and [the prototype](prototype/meeting-workspace.html),
 what was and was not tested, and what is still open.
 
@@ -12,7 +15,7 @@ what was and was not tested, and what is still open.
 
 | Part | Where |
 |---|---|
-| Migration `0013` (after `0012`): `meeting_workspaces`, `meeting_items` | `backend/alembic/versions/20270102_1000_0013_meeting_workspaces.py` |
+| Migration `0013` (after `0012`): `meeting_workspaces`, `meeting_items` | `backend/alembic/versions/20261231_2100_0013_meeting_workspaces.py` |
 | Models and limits | `backend/app/models.py` |
 | Rules (who may do what, versions, assignees, search) | `backend/app/meetings.py` |
 | Routes | `backend/app/api/meetings.py` |
@@ -61,10 +64,16 @@ There is no administrator route, and no directory route.
 
 ## 3. Notes: what protects the text
 
-- Saved 1.5 s after typing stops, when the field loses focus, on Ctrl+S or Cmd+S, and
-  before leaving the page. Each save carries the version it was based on.
+- Saved 1.5 s after typing stops (and at least every ten seconds of unbroken typing),
+  when the field loses focus, on Ctrl+S or Cmd+S, when the tab is hidden, and before
+  leaving the page. Each save carries the version it was based on.
 - A failed save keeps the text on screen and in memory, says "Notes not saved", retries
-  after 5, 15 and 30 seconds, and offers "Try again". Typing can continue.
+  after 5, 15 and 30 seconds and when the network returns, and offers "Try again".
+  Typing can continue.
+- If the session ends with notes unsaved, they are held in the page's memory (never in
+  browser storage, never shown on the sign-in screen) for up to an hour and put back
+  when the same employee signs in again in that tab. Anyone else signing in, a logout,
+  or closing or reloading the tab discards them.
 - A save based on an old version is refused by the server (409). The page then shows
   that the notes changed elsewhere and offers "Keep my version" or "Load the other
   version"; nothing is overwritten until one is chosen.
@@ -99,7 +108,7 @@ is a courtesy to the server and is not counted as a control.
 | Backend, new files | `tests/test_meeting_workspace_api.py`, `tests/test_meeting_workspace_migration.py` |
 | Ruff check and format, ESLint, `tsc -b`, production build | Clean |
 | Frontend, whole suite (Vitest, jsdom) | 522 passed, 0 failed, in 25 files |
-| Frontend, new files | `src/test/meetingWorkspace.test.tsx` (32), `src/test/myActions.test.tsx` (10) |
+| Frontend, new files | `src/test/meetingWorkspace.test.tsx` (32), `src/test/myActions.test.tsx` (10), `src/test/notesResilience.test.tsx` (10) |
 | Real browser | Desktop Chrome against a local server and a throwaway database: open from a booking, add topics, search and assign, notes saved on leaving, leaving held (link and Back) with the server stopped, the browser's leave prompt, automatic save once the server returned, the assignee's My Actions and their 404 on the workspace |
 
 **Not tested:** a real phone (the phone layout was checked in a 390 px frame inside
@@ -109,12 +118,13 @@ path is covered by tests that change the stored version).
 
 ## 6. Known limitations
 
-1. **Session ends while notes are unsaved.** The employee is sent to sign in and the
-   unsaved tail (at most what was typed since the last save, normally under two seconds)
-   is lost. It cannot be saved without a session, and nothing about a signed-in person is
-   kept in browser storage.
-2. **Tab crash or power loss** loses the same unsaved tail. There is no local draft, for
-   the same reason.
+1. **Session ends while notes are unsaved.** The text is kept in the page's memory and
+   restored after signing in again in the same tab (section 3). Reloading or closing
+   that tab before signing in loses it: nothing about a signed-in person is kept in
+   browser storage.
+2. **Tab crash, forced close or power loss** loses what was typed since the last save:
+   at most ten seconds of typing, usually under two. There is no local draft, for the
+   same reason.
 3. **Very large notes in multi-byte scripts.** The limit is 20,000 characters, and the
    server refuses bodies over 64 KiB; notes near the limit made mostly of four-byte
    characters could be refused. The page would say the save failed and keep the text.
@@ -128,6 +138,11 @@ path is covered by tests that change the stored version).
 7. **Downgrading migration 0013** is refused while either table has rows, so that it
    cannot silently destroy notes.
 8. **Search enumeration**: see section 4.
+9. **An item id in use anywhere is refused on create**, which tells a caller that the id
+   exists. Practical only for a former assignee checking whether their old item still
+   exists; no content is revealed. See the review, section 2, item D.
+10. **Tablet widths use the desktop control sizes** (32 to 40 px), as the rest of Atrium
+    does from 640 px.
 
 ## 7. Before this can reach production
 
