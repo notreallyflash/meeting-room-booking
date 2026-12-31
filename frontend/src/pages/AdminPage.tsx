@@ -19,13 +19,22 @@ import {
   useUtilisation,
 } from '../api/admin'
 import { errorMessage } from '../api/client'
-import type { AdminBooking, AdminRoom, AuditEntry, BookingStatus, RoomInput, RoomUtilisation } from '../api/types'
+import type {
+  AdminBooking,
+  AdminRoom,
+  AuditEntry,
+  BookingStatus,
+  CalendarSyncStatus,
+  RoomInput,
+  RoomUtilisation,
+} from '../api/types'
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Dialog } from '../components/ui/Dialog'
 import { SelectField, TextAreaField, TextField } from '../components/ui/Field'
 import { Panel } from '../components/ui/Panel'
-import { Toast } from '../components/ui/Toast'
+import { Toast, type ToastTone } from '../components/ui/Toast'
+import { officeCancellationNote, officeCancellationTone } from '../lib/calendarSync'
 import { AMENITY_LABELS, amenityLabel } from '../lib/rooms'
 import { addDays, formatDayShort, formatTime, formatTimeRange, officeDay, today } from '../lib/time'
 import { useErrorFocus } from '../lib/useErrorFocus'
@@ -54,7 +63,12 @@ export function AdminPage() {
   const [params, setParams] = useSearchParams()
   const requested = params.get('view')
   const view: View = VIEWS.some((item) => item.view === requested) ? (requested as View) : 'bookings'
-  const [toast, setToast] = useState<string | null>(null)
+  // id: a new one for every notice, so the same words twice in a row are announced twice.
+  const [notice, setNotice] = useState<{ id: number; message: string; tone: ToastTone } | null>(null)
+  const notify: Notify = useCallback(
+    (message, tone = 'success') => setNotice((last) => ({ id: (last?.id ?? 0) + 1, message, tone })),
+    [],
+  )
   const panelId = useId()
 
   return (
@@ -69,15 +83,56 @@ export function AdminPage() {
       <SectionTabs view={view} onSelect={(next) => setParams(next === 'bookings' ? {} : { view: next })} panelId={panelId} />
 
       <div role="tabpanel" id={panelId} aria-labelledby={tabId(panelId, view)}>
-        {view === 'bookings' && <BookingsView onDone={setToast} />}
-        {view === 'rooms' && <RoomsView onDone={setToast} />}
+        {view === 'bookings' && <BookingsView onDone={notify} />}
+        {view === 'rooms' && <RoomsView onDone={notify} />}
         {view === 'utilisation' && <UtilisationView />}
         {view === 'audit' && <AuditView />}
       </div>
 
-      {toast && <Toast message={toast} onDismiss={() => setToast(null)} />}
+      {/* Always rendered: its live region must already be in the page when a message arrives. */}
+      <Toast
+        message={notice?.message ?? null}
+        tone={notice?.tone}
+        id={notice?.id}
+        onDismiss={() => setNotice(null)}
+      />
     </div>
   )
+}
+
+/** Shows a confirmation at the bottom of the page (a success unless told otherwise). */
+type Notify = (message: string, tone?: ToastTone) => void
+
+/**
+ * The booking dialog's rule (components/bookings/NewBookingDialog.tsx) for the admin
+ * dialogs: while a change is being saved the dialog stays open, so its confirmation or
+ * its error is always seen, and a second submit sends nothing. Once the request has
+ * settled, closing and submitting work as usual again, after a failure too.
+ *
+ * - `saving`: pass to Dialog as closeDisabled (corner button, Escape, backdrop) and use
+ *   to disable the dialog's own Cancel button.
+ * - `close`: use for every way of closing; it does nothing while saving.
+ * - `begin`: call before sending. False means a request is already on its way (even one
+ *   sent in the same instant, before the page shows it as saving): send nothing.
+ * - `release`: call when the request has settled.
+ */
+function useSavingGuard(pending: boolean, onClose: () => void) {
+  const sending = useRef(false)
+  return {
+    saving: pending,
+    close() {
+      if (sending.current || pending) return
+      onClose()
+    },
+    begin(): boolean {
+      if (sending.current || pending) return false
+      sending.current = true
+      return true
+    },
+    release() {
+      sending.current = false
+    },
+  }
 }
 
 // --- Section tabs ------------------------------------------------------------------------
@@ -244,7 +299,7 @@ function reasonError(reason: string, required: boolean): string | undefined {
 
 // --- All bookings ------------------------------------------------------------------------
 
-function BookingsView({ onDone }: { onDone: (message: string) => void }) {
+function BookingsView({ onDone }: { onDone: Notify }) {
   const rooms = useAdminRooms()
   const [from, setFrom] = useState(today())
   const [to, setTo] = useState(addDays(today(), 30))
@@ -378,9 +433,13 @@ function BookingsView({ onDone }: { onDone: (message: string) => void }) {
         <CancelDialog
           booking={cancelling}
           onClose={() => setCancelling(null)}
-          onCancelled={() => {
+          onCancelled={(calendarSync) => {
             setCancelling(null)
-            onDone(`Cancelled “${cancelling.title}” for ${cancelling.employee_name}.`)
+            // Two outcomes, reported separately: the booking is cancelled; its calendar
+            // event is whatever the server said, and "removed" only if it said so.
+            const cancelled = `Cancelled “${cancelling.title}” for ${cancelling.employee_name}.`
+            const note = officeCancellationNote(calendarSync, cancelling.employee_name)
+            onDone(note ? `${cancelled} ${note}` : cancelled, officeCancellationTone(calendarSync))
           }}
         />
       )}
@@ -395,7 +454,8 @@ function CancelDialog({
 }: {
   booking: AdminBooking
   onClose: () => void
-  onCancelled: () => void
+  /** calendarSync: where the cancelled booking's Google Calendar event stands, from the response. */
+  onCancelled: (calendarSync: CalendarSyncStatus) => void
 }) {
   const cancel = useCancelOnBehalf()
   const [reason, setReason] = useState('')
@@ -403,17 +463,21 @@ function CancelDialog({
   const problem = reasonError(reason, true)
   const form = useRef<HTMLFormElement>(null)
   const focusFirstInvalid = useErrorFocus(form, cancel.error)
+  const guard = useSavingGuard(cancel.isPending, onClose)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     setTouched(true)
     if (problem) return focusFirstInvalid()
-    if (cancel.isPending) return
-    cancel.mutate({ booking, reason: reason.trim() }, { onSuccess: onCancelled })
+    if (!guard.begin()) return
+    cancel.mutate(
+      { booking, reason: reason.trim() },
+      { onSettled: guard.release, onSuccess: (result) => onCancelled(result.calendar_sync) },
+    )
   }
 
   return (
-    <Dialog title="Cancel on the employee’s behalf" onClose={onClose}>
+    <Dialog title="Cancel on the employee’s behalf" onClose={guard.close} closeDisabled={guard.saving}>
       <form ref={form} onSubmit={submit} className="space-y-4" noValidate>
         <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
           <p className="font-semibold break-words">{booking.title}</p>
@@ -434,7 +498,9 @@ function CancelDialog({
         />
         {cancel.isError && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button onClick={onClose}>Keep booking</Button>
+          <Button onClick={guard.close} disabled={guard.saving}>
+            Keep booking
+          </Button>
           <Button type="submit" variant="danger" disabled={cancel.isPending}>
             {cancel.isPending ? 'Cancelling…' : 'Cancel booking'}
           </Button>
@@ -446,7 +512,7 @@ function CancelDialog({
 
 // --- Rooms -------------------------------------------------------------------------------
 
-function RoomsView({ onDone }: { onDone: (message: string) => void }) {
+function RoomsView({ onDone }: { onDone: Notify }) {
   const rooms = useAdminRooms()
   const [editing, setEditing] = useState<AdminRoom | 'new' | null>(null)
   const [toggling, setToggling] = useState<AdminRoom | null>(null)
@@ -561,23 +627,29 @@ function RoomDialog({
   const invalid = Object.values(errors).some(Boolean)
   const form = useRef<HTMLFormElement>(null)
   const focusFirstInvalid = useErrorFocus(form, save.error)
+  const guard = useSavingGuard(save.isPending, onClose)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     setTouched(true)
     if (invalid) return focusFirstInvalid()
-    if (save.isPending) return
+    if (!guard.begin()) return
     const body: RoomInput = {
       name: name.trim(),
       capacity: capacityNumber,
       description: description.trim() || null,
       amenities,
     }
-    save.mutate({ id: room?.id ?? null, room: body }, { onSuccess: onSaved })
+    save.mutate({ id: room?.id ?? null, room: body }, { onSettled: guard.release, onSuccess: onSaved })
   }
 
   return (
-    <Dialog title={room ? `Edit ${room.name}` : 'New room'} onClose={onClose} size="lg">
+    <Dialog
+      title={room ? `Edit ${room.name}` : 'New room'}
+      onClose={guard.close}
+      closeDisabled={guard.saving}
+      size="lg"
+    >
       <form ref={form} onSubmit={submit} className="space-y-4" noValidate>
         <TextField
           label="Name"
@@ -629,7 +701,9 @@ function RoomDialog({
         )}
         {save.isError && <Alert tone="error">{errorMessage(save.error)}</Alert>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={guard.close} disabled={guard.saving}>
+            Cancel
+          </Button>
           <Button type="submit" variant="primary" disabled={save.isPending}>
             {save.isPending ? 'Saving…' : room ? 'Save changes' : 'Create room'}
           </Button>
@@ -655,17 +729,22 @@ function ActivationDialog({
   const problem = reasonError(reason, false)
   const form = useRef<HTMLFormElement>(null)
   const focusFirstInvalid = useErrorFocus(form, change.error)
+  const guard = useSavingGuard(change.isPending, onClose)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     setTouched(true)
     if (problem) return focusFirstInvalid()
-    if (change.isPending) return
-    change.mutate({ id: room.id, active: !deactivating, reason }, { onSuccess: onDone })
+    if (!guard.begin()) return
+    change.mutate({ id: room.id, active: !deactivating, reason }, { onSettled: guard.release, onSuccess: onDone })
   }
 
   return (
-    <Dialog title={`${deactivating ? 'Deactivate' : 'Activate'} ${room.name}?`} onClose={onClose}>
+    <Dialog
+      title={`${deactivating ? 'Deactivate' : 'Activate'} ${room.name}?`}
+      onClose={guard.close}
+      closeDisabled={guard.saving}
+    >
       <form ref={form} onSubmit={submit} className="space-y-4" noValidate>
         <p className="text-sm">
           {deactivating
@@ -690,7 +769,9 @@ function ActivationDialog({
         />
         {change.isError && <Alert tone="error">{errorMessage(change.error)}</Alert>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={guard.close} disabled={guard.saving}>
+            Cancel
+          </Button>
           <Button type="submit" variant={deactivating ? 'danger' : 'primary'} disabled={change.isPending}>
             {change.isPending ? 'Saving…' : deactivating ? 'Deactivate room' : 'Activate room'}
           </Button>

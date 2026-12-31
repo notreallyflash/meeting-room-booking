@@ -22,6 +22,34 @@ export function calendarSyncTone(status: CalendarSyncStatus | null | undefined):
   return status === 'failed' ? 'warning' : 'success'
 }
 
+/**
+ * After an Office Administrator cancels someone's booking: what the server reported about
+ * the booking's Google Calendar event, as a sentence to add to "Cancelled ... for ...".
+ * The booking is cancelled in every case; the event is a separate outcome, and it is only
+ * ever called removed when the server says so (synced). null when there is nothing to
+ * report: sync is off, or nothing was recorded.
+ *
+ * Unlike calendarSyncNote this never says "open the booking to try again": only the
+ * booking's owner can do that, so a failure names them.
+ */
+export function officeCancellationNote(status: CalendarSyncStatus | null | undefined, owner: string): string | null {
+  switch (status) {
+    case 'synced':
+      return 'Its Google Calendar event was removed.'
+    case 'pending':
+      return 'Its Google Calendar event has not been removed yet. Atrium keeps trying by itself.'
+    case 'failed':
+      return `Its Google Calendar event could not be removed, so it is still there. ${owner} can try again from the booking.`
+    default:
+      return null
+  }
+}
+
+/** Removed (or nothing to remove): a success. Still trying: pending. Given up: a warning that stays. */
+export function officeCancellationTone(status: CalendarSyncStatus | null | undefined): ToastTone {
+  return status === 'failed' ? 'warning' : status === 'pending' ? 'pending' : 'success'
+}
+
 /** The booking with the note, if any, after its confirmation. */
 export function withCalendarSyncNote(
   confirmation: string,
