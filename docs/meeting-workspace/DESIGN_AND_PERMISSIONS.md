@@ -28,7 +28,8 @@ data, connected to nothing.
 
 - A signed-in employee may search active employees by name.
 - The answer holds an id and a display name, nothing else.
-- A search needs at least two characters and returns at most eight people.
+- A search needs at least two letters or digits and returns at most eight people.
+- Each employee may run a limited number of searches in a period; see section 5.3.
 - Inactive accounts are excluded. So are accounts that cannot sign in. Atrium has no
   service-account type today; an employee row without a password is the nearest thing
   and is excluded on that ground.
@@ -126,8 +127,8 @@ result means 404 with the same body as an unknown booking.
 |---|---|---|
 | `GET /bookings/{id}/workspace` | Returns booking summary, notes with their version, agenda, decisions, action items (assignee as id, name, active). Creates nothing | 404 |
 | `PUT /bookings/{id}/workspace/notes` | Body: `notes`, `base_version`. Saves if the version matches, and increases it | 409 with the current version if it does not match; 409 if the booking is cancelled; 422 over 20,000 characters |
-| `POST /bookings/{id}/workspace/items` | Body: `id` (chosen by the client), `kind`, `text`, and for its kind `detail`, `assignee_id`, `due_on`. Appends at the end | 201; 200 with the existing item if this id already exists in this workspace with the same kind; 409 if the id exists anywhere else; 409 if cancelled; 422 for limits or an assignee who is not an active employee |
-| `PATCH /bookings/{id}/workspace/items/{item_id}` | Changes text, detail, state, assignee or due date. The item must belong to this booking | 404 if it does not; 409 for content changes on a cancelled booking; 422 as above |
+| `POST /bookings/{id}/workspace/items` | Body: `id` (chosen by the client), `kind`, `text`, and for an action `assignee_id`, `due_on`. Appends at the end | 201; 200 with the existing item if this id already exists in this workspace with the same kind; 409 if the id exists anywhere else; 409 if cancelled; 422 for limits or an assignee who is not an active employee |
+| `PATCH /bookings/{id}/workspace/items/{item_id}` | Changes text, state, assignee or due date. The item must belong to this booking | 404 if it does not; 409 for content changes on a cancelled booking; 422 as above |
 | `DELETE /bookings/{id}/workspace/items/{item_id}` | Deletes. Repeating it is harmless | 204; 404 only for a booking that is not mine |
 | `PUT /bookings/{id}/workspace/agenda-order` | Body: every agenda item id, in order | 409 if the list is not exactly the current set |
 | `GET /action-items/assigned-by-me` | Action items in my bookings, open first. Joined on `bookings.employee_id = me` | – |
@@ -142,18 +143,31 @@ Neither takes a booking id, and neither touches `meeting_workspaces`.
 | `PATCH /action-items/{item_id}/status` | Body: `state`, `open` or `done`. One UPDATE with `WHERE id = :id AND kind = 'action' AND assignee_id = :me` | 404 when no row matches, whatever the reason; 422 for any other state |
 
 The response model for these routes has exactly the fields listed. It has no notes,
-detail, agenda or decision field to fill by mistake.
+agenda or decision field to fill by mistake.
 
 ### 5.3 Employee lookup
 
 `GET /employees/search?q=<text>`
 
-- `q` is trimmed; fewer than two characters is 422. At most 60 characters.
+- `q` is trimmed; it must hold at least two letters or digits, or the answer is 422.
+  At most 60 characters.
 - Matches the start of any word of the full name, case-insensitively, with `%`, `_` and
   `\` escaped as the admin search already does.
 - Only rows with `is_active` and a password. At most eight, ordered by name. The caller
   can find themselves.
-- Response: a list of `{ "id", "name" }`. The model has only those two fields.
+- Response: a list of `{ "id", "name" }`. The model has only those two fields. The
+  answer does not say whether more people matched.
+- **Throttled per employee.** Each search is counted against the signed-in employee
+  in the existing `login_throttles` table (one atomic upsert, as sign-in attempts are
+  counted, under a key of its own). More than 30 searches in one window (the sign-in
+  window, 15 minutes by default) is refused with 429 and `Retry-After`. The counter is
+  in the database, so it holds across processes and restarts. Typing one name costs
+  one to three searches because the page waits for a pause before asking; that wait is
+  a courtesy to the server, not a control.
+- **What this does not prevent.** In an office of a few dozen people, thirty searches
+  of eight names each are enough to collect most names within one or two windows. The
+  limit slows collection and makes it visible in the counter; it cannot stop it. The
+  names of everyone who books a room are already shown on the schedule.
 
 ### 5.4 Data model (migration 0013)
 
@@ -170,7 +184,6 @@ meeting_items
   kind         text   CHECK IN ('agenda','decision','action')
   position     integer NOT NULL
   text         text NOT NULL  CHECK 1..500 characters, not blank
-  detail       text           CHECK <= 2000; NULL for an action
   state        text NOT NULL DEFAULT 'open'
                  CHECK agenda: open|done; action: open|done|dropped; decision: open
   assignee_id  uuid, FK employees(id) ON DELETE RESTRICT; only for an action
@@ -186,8 +199,8 @@ meeting_items
   a workspace leaves no trace.
 - Each request is one transaction. A write locks the workspace row first, which makes
   the per-kind limit of 100 items and the positions safe against two requests at once.
-- Action items have text only, no detail field: what the assignee is shown is the whole
-  item, with nothing hidden behind it.
+- Every item is one line of text; there is no detail field. What an assignee is shown
+  is the whole action item, with nothing hidden behind it.
 - `GET /bookings/mine` gains one additive field, `has_workspace`, for the "Notes" mark.
   It is the only change to an existing route. Nothing changes in `bookings`,
   `calendar_sync`, availability or the admin routes.
@@ -206,7 +219,7 @@ with any valid session.
 | An assignee can retrieve only their own items | `WHERE assignee_id = :current_employee` in the query itself | Two assignees in one workspace each see only their own item |
 | A reassigned employee loses access at once | Access is the `assignee_id` column read on each request; nothing is cached or granted separately | Assign to A, reassign to B: A's list no longer has it and A's status change is 404 |
 | An administrator cannot bypass by role | No workspace route uses `CurrentAdmin`, and no admin route reads the new tables | An administrator calls every route for another employee's booking: 404. The admin booking list and search return no workspace content |
-| Employee lookup returns only approved fields | A response model with `id` and `name` only; query filters `is_active` and `password_hash IS NOT NULL`; minimum length and limit enforced on the server | Response keys asserted exactly; inactive and password-less accounts absent; one-character query 422; never more than eight; signed out 401 |
+| Employee lookup returns only approved fields | A response model with `id` and `name` only; query filters `is_active` and `password_hash IS NOT NULL`; minimum length, result limit and a per-employee search limit enforced on the server | Response keys asserted exactly; inactive and password-less accounts absent; one-character query 422; never more than eight; signed out 401; the search after the limit is 429 |
 | Invalid or inactive assignees | On create and on any change of assignee the id must be an active, sign-in-capable employee, checked in the same transaction. Unknown, inactive and malformed ids get the same 422 message, so the route does not reveal which accounts exist | Unknown id, inactive employee, malformed id: 422 and no row written. An item whose assignee was deactivated later can still be edited and reassigned by the booker |
 | An inactive account cannot reach its items | The session lookup already refuses inactive employees, so no route answers them | Deactivate an assignee: their session gets 401; the booker's view marks them inactive |
 | Existence is not revealed | 404 for "not yours" and "does not exist" alike, with one message. Lists are empty rather than refused | Same status and body for both cases |
@@ -281,7 +294,7 @@ Writing must feel like a notepad, not a form.
 | Saved | "Saved at 10:42" | Not announced to screen readers each time |
 | Save failed | An alert under the title: "Notes not saved. Your text is still here." with **Try again**. Retries by itself after 5, 15 and 30 seconds | Announced. The field stays editable and keeps every character |
 | Changed elsewhere (409) | "These notes were changed in another tab or on another device." with **Keep my version** and **Load the other version** | My text stays in the field until I choose |
-| Leaving with unsaved or failed text | The browser's own "leave site?" prompt on closing or reloading. For moves inside Atrium the save is sent first; if it has already failed, a confirmation is shown | See risk 3 in section 9 |
+| Leaving with unsaved or failed text | Closing or reloading the tab: the browser's own "leave site?" prompt. Moving inside Atrium: the move is held and the notes are saved first; if they save, the move continues. If the save fails, a dialog offers **Stay and try again** or **Leave without saving** | The application is mounted on a data router so that the router's blocker can hold the move |
 | Cancelled booking | Read-only, with the reason stated once at the top of the page | – |
 
 Unsaved text is held in memory only. Atrium keeps nothing about a signed-in person in
@@ -290,21 +303,21 @@ browser storage, so a crashed tab can lose at most the last second or two of typ
 ### 8.2 Agenda
 
 - An "Add a topic" field at the end of the list. Enter adds the item and leaves the
-  cursor in the field for the next one. Pasting several lines offers to add one topic
-  per line.
+  cursor in the field for the next one.
 - Each item: a checkbox ("Discussed"), the text, and Move up, Move down, Delete. Click
   the text to edit in place; Enter saves, Escape cancels. Alt+Up and Alt+Down move the
   focused item. A discussed item is struck through and muted but stays in place.
 - A new item appears at once and is confirmed by the server. If that fails, the item
   stays in the list marked "Not saved" with **Try again** and **Remove**; its text is
   not lost.
-- Delete asks nothing but shows a toast with **Undo** for a few seconds.
+- Delete is two steps in place, as destructive actions are elsewhere in Atrium: the
+  delete button turns into **Delete** and **Keep**.
 - Empty: "No agenda yet. Add the topics you want to cover."
 
 ### 8.3 Decisions
 
 - An "Add a decision" field; Enter adds. Each decision shows its text and when it was
-  recorded. Edit in place; delete with Undo.
+  recorded. Edit in place; delete in two steps.
 - Empty: "No decisions recorded."
 
 ### 8.4 Action items
@@ -317,8 +330,12 @@ browser storage, so a crashed tab can lose at most the last second or two of typ
   your name. Nothing else from this workspace."
 - An action may have no owner yet; it then shows "Unassigned" and appears to nobody
   else.
-- Each item: a checkbox (done), the text, the owner, the due date in words. A menu
-  holds Edit, Won't do and Delete. "Won't do" items are struck through and labelled.
+- Each item: a checkbox (done), the text, the owner, the due date in words, and an
+  **Edit** button that opens the item in place with its text, owner, due date,
+  **Won't do** and **Delete**. "Won't do" items are struck through and labelled in
+  words.
+- Changing the owner of an existing item to someone else asks once: "*Name* will see
+  this action. *Previous name* will no longer see it."
 - An owner who is no longer active is shown as "*Name* (no longer active)" with
   **Reassign**.
 - Overdue is said in words, "Overdue since Monday 4 January", never by colour alone.
@@ -356,12 +373,11 @@ browser storage, so a crashed tab can lose at most the last second or two of typ
    break decision 2. Not solved; rare at this office's size, and the booker sees the
    chosen name on the item.
 2. **The lookup can be walked.** Two-letter searches of eight results each can, with
-   patience, list every active employee's name. This is inherent in any name search and
-   within the accepted decision; there is no general rate limiter in Atrium to slow it.
-3. **Guarding against leaving with unsaved notes inside the app.** The app uses the
-   declarative router, which has no navigation blocker. The save-on-leave covers the
-   normal case; the "save already failed" case needs a small guard built on 2 January,
-   and may end as a clearly labelled limitation.
+   patience, list every active employee's name. A per-employee limit (section 5.3)
+   slows this; at this office's size it does not prevent it.
+3. **A crashed tab or a lost device.** Unsaved notes are held in memory only, so a
+   crash can lose the last second or two of typing. Leaving the page deliberately is
+   guarded (section 8.1).
 4. **Action text is the booker's responsibility.** Whatever is typed into an action is
    shown to its assignee. The interface says so; it cannot check the content.
 5. **Migration numbering and production.** 0013 here; FS-7 stage B also assumed 0013.

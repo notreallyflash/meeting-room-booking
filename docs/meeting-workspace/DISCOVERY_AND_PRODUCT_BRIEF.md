@@ -53,7 +53,7 @@ and how Skedda treats clashing dates in a repeating series.
 |---|---|---|---|---|---|
 | One note per calendar event | Notes live somewhere unrelated to the meeting | Fellow links a note to every event automatically; a recurring series becomes one stacked history | One workspace per booking, created on first open | Yes: one table keyed by booking | None. Notes outlive a cancellation, as the booking row does |
 | Typed items, not prose | Tasks and topics get lost in free text | Fellow has three primitives: talking points (checkable), action items (assignee, due date, tracked) and plain bullets; default sections Talking Points / Action Items / Notes | Fixed sections: agenda, notes, decisions, action items. Decisions are their own section, which Fellow does not have | Yes: plain rows, no rich editor | None |
-| Action item with owner and date, created inline | Nobody owns the follow-up | Fellow: typed shortcut, assignee avatar, clock icon for the date; due dates are a paid feature there | An "add action" row: text, one owner from Atrium's employees, optional date | Yes, but needs a list of employee names, which no endpoint offers today | Names only; see section 4.4 |
+| Action item with owner and date, created inline | Nobody owns the follow-up | Fellow: typed shortcut, assignee avatar, clock icon for the date; due dates are a paid feature there | An "add action" row: text, one owner from Atrium's employees, optional date | Yes, but needs a way to find an employee by name, which no endpoint offers today | A name search returning names only; see section 4.4 |
 | A list of my action items across meetings | Follow-up is forgotten after the meeting | Fellow: "My action items" and "Assigned to others", each with its source meeting, overdue in red, and a "won't do" state | One page: assigned to me, and assigned by me to others; overdue computed when the page is read | Yes: one query, no scheduler | No reminders are possible without a scheduler; the page is the reminder |
 | Before, during, after | Notes are written only afterwards, if at all | Teams: agenda at scheduling, a notes pane during, notes reachable from the past event | Entry points on the booking before it starts, a "happening now" state, and past bookings that show they have notes | Yes | None |
 | Access follows the invitation | Who may read the notes | Teams: invitees view and edit, outsiders do not; the file belongs to the organiser | Atrium has no invitees, so access is stated outright: the booker, plus each assignee for their own item | Yes | **The main privacy decision of the sprint** |
@@ -96,7 +96,7 @@ is worse. "Fit" is fit with a small, dependable tool for one office.
 | Feature | User value | Frequency | Complexity | Backend | Frontend | Privacy and security impact | Testing | Maintenance | External dependency | Fit | Verdict |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Meeting Workspace | 5 | 5 | 3 | Two tables, one router | One page, new components | 4: private notes | High: permissions | 2 | None | 4 | **This sprint** |
-| Action items | 5 | 4 | 3 | Part of the above, plus a name list | A page and a picker | 3: cross-employee visibility | High | 2 | None | 4 | **This sprint** |
+| Action items | 5 | 4 | 3 | Part of the above, plus a name search | A page and a picker | 3: cross-employee visibility | High | 2 | None | 4 | **This sprint** |
 | Meeting history | 4 | 3 | 1 | A flag on the booking list | A mark on past bookings | 1 | Low | 1 | None | 5 | **This sprint**, minimal |
 | Meeting templates | 3 | 3 | 2 | A table or constants | A picker | 1 | Low | 2 | None | 3 | Next cycle, after use shows what repeats |
 | Meeting continuity | 4 | 3 | 4 | Needs recurrence first | Medium | 2 | Medium | 3 | None | 4 | Next cycle, behind recurrence |
@@ -161,10 +161,10 @@ Facts that shape the design:
 ```
 Browser
   /bookings/:id/meeting   MeetingWorkspacePage   overview, agenda, notes, decisions, actions
-  /actions                MyActionItemsPage      assigned to me | assigned by me
+  /actions                MyActionsPage          assigned to me | assigned by me
   entry points            BookingDetailsDialog ("Prepare meeting" / "Open meeting notes"),
                           MyBookingsPage rows (a mark when a workspace has content)
-  navigation              one new tab, "Actions"
+  navigation              one new tab, "My Actions" ("Actions" on a phone)
 
 API /api/v1
   Booker only (404 for anyone else):
@@ -184,7 +184,7 @@ API /api/v1
 PostgreSQL (migration 0013)
   meeting_workspaces   booking_id (PK, FK RESTRICT), notes, version, updated_at
   meeting_items        id, booking_id (FK), kind (agenda | decision | action), position,
-                       text, detail, state, assignee_id (FK, actions only),
+                       text, state, assignee_id (FK, actions only),
                        due_on (actions only), done_at, created_at, updated_at
 ```
 
@@ -240,16 +240,16 @@ Both were accepted by the owner on 2026-12-31.
 | Section | In version 1 | Not in version 1 |
 |---|---|---|
 | Overview | Title, date and time, room, booker, state (upcoming, happening now, ended, cancelled), link back to the booking | Editing the booking |
-| Agenda | Add, edit, delete, reorder (buttons and keyboard, no drag library), tick as discussed, optional detail text | Time boxes, owners per topic, templates |
+| Agenda | Add, edit, delete, reorder (buttons and keyboard, no drag library), tick as discussed | Time boxes, owners per topic, templates |
 | Notes | One plain-text area that saves itself, with a visible saved / unsaved / saving / failed state; a warning before leaving with unsaved text | Rich text, mentions, attachments |
-| Decisions | Add, edit, delete; each stamped with when it was recorded; optional context | Linking a decision to an agenda item |
+| Decisions | Add, edit, delete; each stamped with when it was recorded | Linking a decision to an agenda item |
 | Action items | Add, edit, delete; one owner; optional due date; open, done, won't do | Several owners, comments, priorities, reminders |
 | My action items | Assigned to me (open first, overdue marked in words) and assigned by me to others; each links to its meeting if I am the booker | Filters, grouping, search |
 | Summary | "Copy summary": decisions and action items as plain text | Email, calendar attachment |
 
 ### 5.3 Rules
 
-- Limits: notes 20,000 characters; item text 500; detail 2,000; 100 items of each kind
+- Limits: notes 20,000 characters; item text 500; 100 items of each kind
   per workspace. All enforced on the server.
 - A workspace may be prepared for an upcoming booking and written for an ended one;
   there is no time lock. An ended meeting's notes stay editable, as in the products
@@ -270,8 +270,9 @@ documentation of what was built, labelled as branch-only.
 
 1. From a booking of mine I reach its workspace in one click, on desktop and phone.
 2. Agenda items can be added, edited, reordered, ticked and deleted, and survive a reload.
-3. Notes save, show that they are saved, and are not lost when a save fails or when I
-   try to leave with unsaved text.
+3. Notes save themselves without a Save button, show whether they are saved, and are
+   not lost when a save fails. Leaving the page, inside Atrium or by closing the tab,
+   is stopped while notes are unsaved or a save has failed.
 4. A stale notes save is refused and my text is kept.
 5. Decisions and action items can be created, edited and deleted; an action item takes
    an active employee as owner and an optional date; an unknown or inactive owner is
@@ -302,8 +303,9 @@ that calls the API directly, not through the page:
 17. An administrator gets 404 on every workspace route of another employee's booking,
     and no admin route returns workspace content.
 18. Employee search returns only id and name, needs two characters, returns at most
-    eight, omits inactive accounts and accounts that cannot sign in, and refuses a
-    signed-out caller.
+    eight, omits inactive accounts and accounts that cannot sign in, refuses a
+    signed-out caller, and refuses an employee who has searched more than the allowed
+    number of times in the window.
 19. An unknown, inactive or malformed assignee is refused with one message and nothing
     is written; an item whose assignee was later deactivated shows that to the booker
     and can be reassigned.
