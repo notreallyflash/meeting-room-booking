@@ -50,6 +50,25 @@ export function officeCancellationTone(status: CalendarSyncStatus | null | undef
   return status === 'failed' ? 'warning' : status === 'pending' ? 'pending' : 'success'
 }
 
+/**
+ * The mark a booking carries in the administrators' list, or null for none. Only the two
+ * states that may need someone: synced, sync off and nothing recorded show nothing.
+ *
+ * What failed follows from the booking itself, as it does on the server (a confirmed
+ * booking's event must exist, a cancelled one's must be gone): for a confirmed booking
+ * the event is not in the calendar; for a cancelled one it was not removed.
+ */
+export function adminCalendarSyncMark(
+  status: CalendarSyncStatus | null | undefined,
+  cancelled: boolean,
+): { label: string; tone: 'pending' | 'warning' } | null {
+  if (status === 'pending') return { label: 'Calendar updating', tone: 'pending' }
+  if (status === 'failed') {
+    return { label: cancelled ? 'Calendar event not removed' : 'Not in calendar', tone: 'warning' }
+  }
+  return null
+}
+
 /** The booking with the note, if any, after its confirmation. */
 export function withCalendarSyncNote(
   confirmation: string,

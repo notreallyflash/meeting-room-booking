@@ -50,6 +50,22 @@ export function useAdminBookings(filters: AdminBookingFilters) {
   })
 }
 
+/**
+ * Whether Google Calendar sync is switched on, from the server's health check: its
+ * calendar_sync is "off" exactly when sync is not configured (backend/app/api/health.py).
+ * While that is not known (still loading, or the check failed) the answer is false, so
+ * the page offers nothing that depends on sync rather than guess.
+ */
+export function useCalendarSyncEnabled(): boolean {
+  const health = useQuery({
+    queryKey: [ADMIN_KEY, 'calendar-sync-enabled'],
+    queryFn: () => apiRequest<{ calendar_sync: 'off' | 'ok' | 'degraded' }>('/health'),
+    staleTime: 5 * 60_000,
+    ...QUERY_DEFAULTS,
+  })
+  return health.data !== undefined && health.data.calendar_sync !== 'off'
+}
+
 /** Asks nothing until both dates are set: the server refuses a range missing either (422). */
 export function useUtilisation(from: string, to: string) {
   return useQuery({

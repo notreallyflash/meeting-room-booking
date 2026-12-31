@@ -4,9 +4,11 @@ fake.
 """
 
 import asyncio
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.routing import APIRoute
@@ -25,6 +27,7 @@ from tests.conftest import (
     ClientFactory,
     EmployeeFactory,
     RoomFactory,
+    SettingsSetter,
     at,
     base_day,
     iso,
@@ -459,6 +462,137 @@ async def test_an_admin_sees_every_employees_bookings_with_filters(
     day = base_day().isoformat()
     assert await titles(f"from={day}&to={day}") == ["Layla planning", "Omar review"]
     assert await titles("limit=1&offset=1") == ["Omar review"]
+
+
+def enable_calendar_sync(use_settings: SettingsSetter, tmp_path: Path) -> None:
+    """Sync configured (nothing here calls Google: listing only reads stored state)."""
+    client_file = tmp_path / "client.json"
+    client_file.write_text(json.dumps({"installed": {"client_id": "c", "client_secret": "s"}}))
+    use_settings(
+        google_calendar_id="test@group.calendar.google.com",
+        google_oauth_client_file=client_file,
+        google_oauth_refresh_token="test-refresh-token",
+    )
+
+
+async def set_sync_state(db: AsyncSession, booking: Booking, state: str) -> None:
+    """The booking's calendar_sync row, as the sync engine would have left it."""
+    await db.execute(
+        text(
+            "INSERT INTO calendar_sync (booking_id, desired, state) VALUES (:id, :desired, :state)"
+        ),
+        {
+            "id": booking.id,
+            "desired": "present" if booking.status == "confirmed" else "absent",
+            "state": state,
+        },
+    )
+    await db.commit()
+
+
+async def test_the_calendar_sync_filter_is_applied_before_paging_and_counted(
+    as_admin: AsyncClient,
+    layla: Employee,
+    make_employee: EmployeeFactory,
+    make_booking: BookingFactory,
+    db: AsyncSession,
+    use_settings: SettingsSetter,
+    tmp_path: Path,
+) -> None:
+    enable_calendar_sync(use_settings, tmp_path)
+    omar = await make_employee(email="omar@example.com", full_name="Omar Test")
+    states = {
+        "Synced": "synced",
+        "Pending one": "pending",
+        "Failed one": "failed",
+        "Failed two": "failed",
+        "Pending two": "pending",
+        "No record": None,
+    }
+    for hour, (title, state) in enumerate(states.items(), start=8):
+        booking = await make_booking(
+            omar if hour % 2 else layla, at(hour), at(hour + 1), title=title
+        )
+        if state is not None:
+            await set_sync_state(db, booking, state)
+    gone = await make_booking(
+        layla, at(9, day=1), at(10, day=1), title="Failed gone", status="cancelled"
+    )
+    await set_sync_state(db, gone, "failed")
+
+    async def page(query: str) -> dict:
+        response = await as_admin.get(f"/api/v1/admin/bookings?{query}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def titles(body: dict) -> list[str]:
+        return [b["title"] for b in body["bookings"]]
+
+    # Unfiltered: every booking, each with the state the filter matches on.
+    everything = await page("")
+    assert everything["total"] == 7
+    assert {b["title"]: b["calendar_sync"] for b in everything["bookings"]} == {
+        **states,
+        "Failed gone": "failed",
+    }
+
+    # Only that state, soonest first as always, each booking once, and total counts them all.
+    pending = await page("calendar_sync=pending")
+    assert (titles(pending), pending["total"]) == (["Pending one", "Pending two"], 2)
+    assert {b["calendar_sync"] for b in pending["bookings"]} == {"pending"}
+    failed = await page("calendar_sync=failed")
+    assert (titles(failed), failed["total"]) == (["Failed one", "Failed two", "Failed gone"], 3)
+    assert {b["calendar_sync"] for b in failed["bookings"]} == {"failed"}
+    assert len({b["id"] for b in failed["bookings"]}) == 3
+
+    # Paging happens after the filter: total stays the filtered count on every page.
+    first = await page("calendar_sync=failed&limit=2&offset=0")
+    second = await page("calendar_sync=failed&limit=2&offset=2")
+    assert (titles(first), first["total"]) == (["Failed one", "Failed two"], 3)
+    assert (titles(second), second["total"]) == (["Failed gone"], 3)
+    beyond = await page("calendar_sync=failed&limit=2&offset=4")
+    assert (titles(beyond), beyond["total"]) == ([], 3)
+
+    # Together with the existing filters.
+    assert titles(await page("calendar_sync=failed&status=cancelled")) == ["Failed gone"]
+    assert titles(await page("calendar_sync=failed&status=confirmed")) == [
+        "Failed one",
+        "Failed two",
+    ]
+    assert titles(await page("calendar_sync=failed&search=two")) == ["Failed two"]
+    assert titles(await page(f"calendar_sync=pending&employee_id={omar.id}")) == ["Pending one"]
+    day = base_day().isoformat()
+    by_day = await page(f"calendar_sync=failed&from={day}&to={day}")
+    assert (titles(by_day), by_day["total"]) == (["Failed one", "Failed two"], 2)
+
+
+@pytest.mark.parametrize("value", ["synced", "disabled", "FAILED", "", "failed,pending"])
+async def test_an_unsupported_calendar_sync_filter_is_refused(
+    as_admin: AsyncClient, value: str
+) -> None:
+    response = await as_admin.get("/api/v1/admin/bookings", params={"calendar_sync": value})
+    assert response.status_code == 422
+
+
+async def test_while_sync_is_off_the_calendar_sync_filter_matches_nothing(
+    as_admin: AsyncClient, layla: Employee, make_booking: BookingFactory, db: AsyncSession
+) -> None:
+    # A row left from when sync was on: the answer shows "disabled", never its old state.
+    booking = await make_booking(layla, at(9), at(10), title="Old failure")
+    await set_sync_state(db, booking, "failed")
+
+    shown = (await as_admin.get("/api/v1/admin/bookings")).json()
+    assert [b["calendar_sync"] for b in shown["bookings"]] == ["disabled"]
+    for state in ("failed", "pending"):
+        filtered = (await as_admin.get(f"/api/v1/admin/bookings?calendar_sync={state}")).json()
+        assert filtered == {"bookings": [], "total": 0}
+
+
+async def test_the_calendar_sync_filter_is_for_administrators_only(
+    client: AsyncClient, as_layla: AsyncClient
+) -> None:
+    assert (await client.get("/api/v1/admin/bookings?calendar_sync=failed")).status_code == 401
+    assert (await as_layla.get("/api/v1/admin/bookings?calendar_sync=failed")).status_code == 403
 
 
 async def test_an_admin_cancels_on_behalf_and_the_booker_sees_the_reason(

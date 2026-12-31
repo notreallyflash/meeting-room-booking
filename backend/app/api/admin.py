@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -33,6 +33,7 @@ from app.models import (
     AdminAudit,
     Booking,
     BookingStatus,
+    CalendarSyncRecord,
     Employee,
     Room,
 )
@@ -214,11 +215,18 @@ async def list_bookings(
         Literal["confirmed", "cancelled"] | None, Query(alias="status")
     ] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
+    sync_state: Annotated[Literal["pending", "failed"] | None, Query(alias="calendar_sync")] = None,
     limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminBookingPage:
     """Bookings of every employee, soonest first. from/to are office dates (inclusive)
-    on the booking's start; search matches the title, booker name or email."""
+    on the booking's start; search matches the title, booker name or email.
+
+    calendar_sync: only bookings whose Google Calendar event is in that state, "pending"
+    (still being worked on) or "failed" (retrying stopped). It matches what the answer
+    shows as calendar_sync, so while sync is off, when every booking shows "disabled",
+    it matches nothing.
+    """
     tz = settings.tz
     canceller = aliased(Employee)
     filters = []
@@ -234,6 +242,19 @@ async def list_bookings(
         filters.append(Booking.employee_id == employee_id)
     if booking_status is not None:
         filters.append(Booking.status == booking_status)
+    if sync_state is not None:
+        if calendar.enabled:
+            # A subquery, not a join: one row per booking whatever is added here later,
+            # and the count and the page below are filtered alike.
+            filters.append(
+                Booking.id.in_(
+                    select(CalendarSyncRecord.booking_id).where(
+                        CalendarSyncRecord.state == sync_state
+                    )
+                )
+            )
+        else:
+            filters.append(false())
     if search:
         pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         filters.append(

@@ -344,6 +344,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
         .filter((b) => !to || b.start_at.slice(0, 10) <= to)
         .filter((b) => !query.get('room_id') || b.room_id === query.get('room_id'))
         .filter((b) => !query.get('status') || b.status === query.get('status'))
+        .filter((b) => !query.get('calendar_sync') || b.calendar_sync === query.get('calendar_sync'))
         .filter(
           (b) =>
             !search ||
@@ -460,6 +461,10 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
   }
 
   function route(method: string, path: string, query: URLSearchParams, body: unknown): Response {
+    // Public. calendar_sync is "off" exactly when sync is not configured (api/health.py).
+    if (method === 'GET' && path === '/health') {
+      return json(200, { status: 'ok', database: 'ok', calendar_sync: state.calendarSync === 'disabled' ? 'off' : 'ok' })
+    }
     if (method === 'GET' && path === '/auth/registration') {
       return json(200, { enabled: state.registrationEnabled })
     }

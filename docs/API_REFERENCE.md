@@ -733,6 +733,7 @@ Bookings of every employee, soonest first.
 | `employee_id` | UUID | | The booker |
 | `status` | `confirmed` or `cancelled` | | |
 | `search` | string, at most 100 characters | | Case-insensitive match within the title, the booker's name or the booker's email |
+| `calendar_sync` | `pending` or `failed` | | Only bookings whose `calendar_sync` in the answer is that value. Any other value is refused with `422`. While sync is off every booking shows `disabled`, so this matches nothing |
 | `limit` | integer | 50 | 1 to 200 |
 | `offset` | integer | 0 | 0 or more |
 

@@ -13,6 +13,7 @@ import {
   useAdminBookings,
   useAdminRooms,
   useAuditTrail,
+  useCalendarSyncEnabled,
   useCancelOnBehalf,
   useSaveRoom,
   useSetRoomActive,
@@ -24,10 +25,12 @@ import type {
   AdminRoom,
   AuditEntry,
   BookingStatus,
+  CalendarSyncFilter,
   CalendarSyncStatus,
   RoomInput,
   RoomUtilisation,
 } from '../api/types'
+import { CalendarSyncBadge } from '../components/bookings/CalendarSyncBadge'
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { Dialog } from '../components/ui/Dialog'
@@ -306,6 +309,9 @@ function BookingsView({ onDone }: { onDone: Notify }) {
   const [roomId, setRoomId] = useState('')
   const [status, setStatus] = useState<BookingStatus | ''>('')
   const [search, setSearch] = useState('')
+  const [calendarSync, setCalendarSync] = useState<CalendarSyncFilter | ''>('')
+  // Offered only where sync is on: with it off no booking has a calendar state to find.
+  const calendarSyncEnabled = useCalendarSyncEnabled()
   const [page, setPage] = useState(0)
   const [cancelling, setCancelling] = useState<AdminBooking | null>(null)
   const now = useNow()
@@ -316,6 +322,8 @@ function BookingsView({ onDone }: { onDone: Notify }) {
     room_id: roomId || undefined,
     status: status || undefined,
     search: search.trim() || undefined,
+    // Never a filter the page is not showing: if sync turns out to be off, it is dropped.
+    calendar_sync: (calendarSyncEnabled && calendarSync) || undefined,
     limit: PAGE_SIZE,
     offset: page * PAGE_SIZE,
   })
@@ -332,7 +340,11 @@ function BookingsView({ onDone }: { onDone: Notify }) {
       aside={bookings.data && <span className="text-sm text-ink-secondary">{total} found</span>}
       flush
     >
-      <div className="grid gap-3 border-b border-line p-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div
+        className={`grid gap-3 border-b border-line p-4 sm:grid-cols-2 ${
+          calendarSyncEnabled ? 'lg:grid-cols-3 xl:grid-cols-6' : 'lg:grid-cols-5'
+        }`}
+      >
         <TextField label="From" type="date" value={from} onChange={(e) => filter(setFrom)(e.target.value)} />
         <TextField label="To" type="date" value={to} onChange={(e) => filter(setTo)(e.target.value)} />
         <SelectField label="Room" value={roomId} onChange={(e) => filter(setRoomId)(e.target.value)}>
@@ -353,6 +365,17 @@ function BookingsView({ onDone }: { onDone: Notify }) {
           <option value="confirmed">Confirmed</option>
           <option value="cancelled">Cancelled</option>
         </SelectField>
+        {calendarSyncEnabled && (
+          <SelectField
+            label="Calendar"
+            value={calendarSync}
+            onChange={(e) => filter(setCalendarSync)(e.target.value as CalendarSyncFilter | '')}
+          >
+            <option value="">Any calendar state</option>
+            <option value="pending">Calendar updating</option>
+            <option value="failed">Calendar update failed</option>
+          </SelectField>
+        )}
         <TextField
           label="Search"
           type="search"
@@ -391,9 +414,12 @@ function BookingsView({ onDone }: { onDone: Notify }) {
                   )}
                 </div>
                 {/* Confirmed is the normal state, so it carries no badge: only the exceptions
-                    (Cancelled, Ended) do. Cancel is a neutral action here; the dialog it opens
-                    is the destructive step, with the reason and the red confirm. */}
-                <div className="flex items-center gap-3 empty:hidden">
+                    (Cancelled, Ended) do. The same goes for the calendar: only an event still
+                    being updated, or one that failed, is marked. Cancel is a neutral action
+                    here; the dialog it opens is the destructive step, with the reason and the
+                    red confirm. The marks wrap onto their own lines on a narrow screen. */}
+                <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5 empty:hidden">
+                  <CalendarSyncBadge status={booking.calendar_sync} cancelled={booking.status === 'cancelled'} />
                   {(booking.status === 'cancelled' || ended) && (
                     <span
                       className={`rounded-full px-2 py-0.5 text-xs font-semibold ${

@@ -178,9 +178,14 @@ export interface AdminBookingFilters {
   room_id?: string
   status?: BookingStatus
   search?: string
+  /** Only bookings whose Google Calendar event is in this state (applied by the server, before paging). */
+  calendar_sync?: CalendarSyncFilter
   limit?: number
   offset?: number
 }
+
+/** The calendar states GET /admin/bookings can filter by: the two that may need attention. */
+export type CalendarSyncFilter = 'pending' | 'failed'
 
 export interface RoomUtilisation {
   room_id: string
