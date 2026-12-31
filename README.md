@@ -317,6 +317,7 @@ verification.
 | [docs/REFERENCE.md](docs/REFERENCE.md) | Technical reference: API, authentication, Google Calendar internals, configuration, migrations, requirements for self-managed hosting |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Production on Render, Neon and Brevo: configuration, migrations, administrators, Google Calendar operations and routine checks |
 | [docs/ATRIUM_MASTER_ROADMAP.md](docs/ATRIUM_MASTER_ROADMAP.md) | Authoritative status, decisions, open items and development rules |
+| [docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md](docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md) | Proposed future direction: an assessment of the product, interface and architecture with prioritised proposals. A proposal, not approved |
 | [docs/ux/ROOM_DISCOVERY.md](docs/ux/ROOM_DISCOVERY.md) | Room Discovery product decisions (feature cancelled 2026-12-13) |
 | [docs/V2_SPEC.md](docs/V2_SPEC.md) | Original V2 design draft (historical) |
 | [docs/RELEASE_HANDOFF_CYCLE5.md](docs/RELEASE_HANDOFF_CYCLE5.md), [docs/FINAL_RELEASE_CODE_REVIEW_CYCLE6.md](docs/FINAL_RELEASE_CODE_REVIEW_CYCLE6.md), [docs/FULL_PRODUCT_COMPLETION_CYCLE7.md](docs/FULL_PRODUCT_COMPLETION_CYCLE7.md), [docs/FINAL_GIT_REVIEW_CYCLE8B.md](docs/FINAL_GIT_REVIEW_CYCLE8B.md) | Review and release records from earlier cycles (historical) |

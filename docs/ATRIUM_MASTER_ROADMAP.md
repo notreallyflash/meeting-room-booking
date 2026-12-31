@@ -8,7 +8,9 @@ going live, and for the README restructure (technical detail moved to
 (the release history in section 9, the branch tip and latest CI run in section 12.1, the
 document index in section 12.4, and rules 15 and 18 in section 16), and personal and production-specific identifiers were
 replaced with neutral wording; no production status was re-checked then. Procedures and
-detailed evidence stay in the records listed in section 12.4.
+detailed evidence stay in the records listed in section 12.4. On 2026-12-31 section 18
+and one row in section 12.4 were added to link a proposal document; no status, decision
+or verified fact was changed then.
 
 **Keeping it true:** update it in the same change as any work that alters a status, a
 decision or a verified fact. Never raise a status beyond the evidence its label requires.
@@ -632,6 +634,7 @@ read-only QA. None of it is production evidence.
 | Original V2 design and rationale | `docs/V2_SPEC.md` |
 | Cycle evidence | `docs/*CYCLE*.md` |
 | Room Discovery decisions (cancelled) | `docs/ux/ROOM_DISCOVERY.md` |
+| Proposed future direction (proposal, not approved) | `docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md` (section 18) |
 | UX audit reports | `atrium-ux-baseline\` and `atrium-ux-audit\` (held outside the repository by the owner) |
 | Production migration helper and review | `atrium-neon-preflight\production-0012\` (held outside the repository by the owner) |
 
@@ -876,3 +879,30 @@ assumption.
 **Not yet available** (gaps, not decisions): the contents of HAAC Projects 0.1 to 0.3
 beyond HC1, which product stage each corresponds to, and any decision agreed there that
 the owner has not yet restated. Each is added only when the owner supplies it.
+
+## 18. Proposed future direction (proposal, 2026-12-31; **not approved**)
+
+[FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md](FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md) is an
+evidence-based assessment of the product, its interface and its architecture, written on
+2026-12-31 from the code at `46d429b` and public sources. It is a **proposal awaiting
+approval**. It decides nothing, changes no status in this document and schedules no
+work. Its proposals are numbered FS-1 to FS-12 so that they cannot be confused with the
+decisions in section 13. Nothing in production was checked for it.
+
+Its direction in one sentence: before Atrium gains any capability, make it run without
+its developer.
+
+| Group | Proposals | Decisions in section 13 they wait on |
+|---|---|---|
+| Immediate, no application code | FS-1 a permanent Google sign-in; FS-2 a backup and one rehearsed restore; FS-3 verify the client-address and registration settings | D7, D17; D15; a backup procedure (new, not yet numbered) |
+| Immediate, engineering | FS-4 free repository checks (Dependabot, code and secret scanning, Ruff and an image build in CI); FS-5 a batch of small UX corrections | Owner approval only |
+| Next development phase | FS-6 account lifecycle (password reset and change, administrator deactivate and reactivate); FS-7 calendar sync an administrator can see and recover; FS-8 changing a booking, narrow first scope (workstream H); FS-9 booking rules confirmed and shown in the form; FS-10 a repeatable migration path after 0012; FS-11 a few real-browser checks | D4, D6; D9; D3; D5 |
+| Longer term, only on evidence from use | FS-12 recurring bookings | A new decision: currently Out of scope (section 11) |
+
+It recommends **against** reviving Find a Room (section 4.3 stands), check-in and
+no-show release, reminders, two-way calendar sync, further dashboards, approval
+workflows and quotas, keep-alive pinging, and any paid service. Every proposal is
+designed for zero additional cost.
+
+Adopting any proposal needs the owner's decision, recorded in sections 13 and 14 in the
+usual way. Until then sections 11, 13 and 14 are unchanged and remain the authority.
