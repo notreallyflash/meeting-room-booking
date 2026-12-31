@@ -94,6 +94,7 @@ async def test_booking_is_created_for_the_logged_in_employee(
         "calendar_sync",
         "cancelled_by_office",
         "cancel_reason",
+        "has_workspace",
     }
     assert (body["cancelled_by_office"], body["cancel_reason"]) == (False, None)
     assert body["calendar_sync"] == "disabled"  # Google Calendar sync is off in tests

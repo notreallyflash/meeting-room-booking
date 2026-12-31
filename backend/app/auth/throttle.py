@@ -402,3 +402,28 @@ async def refund_attempt(db: AsyncSession, reservation: Reservation) -> None:
         .where(same_window)
         .values(attempts=func.greatest(LoginThrottle.attempts - 1, 0))
     )
+
+
+# Searches of employee names one employee may run per window (the login window). A
+# person assigning action items types a few names; walking the alphabet to collect
+# every name takes many more searches than that.
+EMPLOYEE_SEARCH_MAX_PER_WINDOW = 40
+
+
+async def reserve_employee_search(
+    db: AsyncSession, settings: Settings, employee_id: object
+) -> int | None:
+    """Count one name search by an employee; return Retry-After seconds if it is refused.
+
+    Counted like a login attempt, in the same table and window, under a key of its own
+    ("employee-search:<id>"). Never refunded. The caller must commit. This slows the
+    collection of names through the search; it cannot prevent it (a small office's
+    names fit in a few dozen searches).
+    """
+    window = _window(settings)
+    key_hash = _hash(f"employee-search:{employee_id}", settings)
+    attempts, _window_start, seconds_left = await _charge(db, key_hash, window)
+    await _delete_expired(db, window)
+    if attempts > EMPLOYEE_SEARCH_MAX_PER_WINDOW:
+        return max(1, int(seconds_left))
+    return None

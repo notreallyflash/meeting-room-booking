@@ -23,7 +23,7 @@ from pydantic import (
     field_validator,
 )
 
-from app import calendar_sync
+from app import calendar_sync, meetings
 from app.api.validators import NoNul
 from app.auth.dependencies import CurrentEmployee
 from app.bookings import service
@@ -115,6 +115,8 @@ class OwnBookingOut(BookingOut):
     """
 
     calendar_sync: SyncStatus | None
+    # Whether anything is written in the booking's meeting workspace (app.meetings).
+    has_workspace: bool = False
 
 
 class BookingChangeOut(OwnBookingOut):
@@ -124,11 +126,16 @@ class BookingChangeOut(OwnBookingOut):
 
 
 def _own_out(
-    booking: Booking, settings: AppSettings, calendar: CalendarSync, state: str | None
+    booking: Booking,
+    settings: AppSettings,
+    calendar: CalendarSync,
+    state: str | None,
+    has_workspace: bool,
 ) -> OwnBookingOut:
     return OwnBookingOut(
         **booking_out(booking, settings.tz).model_dump(),
         calendar_sync=calendar_sync.shown_status(calendar.enabled, state),
+        has_workspace=has_workspace,
     )
 
 
@@ -153,8 +160,15 @@ async def _sync_now(
         return "pending"
 
 
-def _change_out(booking: Booking, settings: AppSettings, sync: SyncStatus) -> BookingChangeOut:
-    return BookingChangeOut(**booking_out(booking, settings.tz).model_dump(), calendar_sync=sync)
+async def _change_out(
+    db: DbSession, booking: Booking, settings: AppSettings, sync: SyncStatus
+) -> BookingChangeOut:
+    written = await meetings.with_content(db, [booking.id])
+    return BookingChangeOut(
+        **booking_out(booking, settings.tz).model_dump(),
+        calendar_sync=sync,
+        has_workspace=booking.id in written,
+    )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -194,7 +208,7 @@ async def create_booking(
     except service.BookingConflictError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, CONFLICT_MESSAGE) from error
     sync = await _sync_now(sessions, calendar, booking)
-    return _change_out(booking, settings, sync)
+    return await _change_out(db, booking, settings, sync)
 
 
 @router.get("/mine")
@@ -207,8 +221,13 @@ async def my_bookings(
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[OwnBookingOut]:
     bookings = await service.list_own_bookings(db, employee.id, scope, datetime.now(UTC), limit)
-    found = await calendar_sync.states(db, [booking.id for booking in bookings])
-    return [_own_out(booking, settings, calendar, found.get(booking.id)) for booking in bookings]
+    ids = [booking.id for booking in bookings]
+    found = await calendar_sync.states(db, ids)
+    written = await meetings.with_content(db, ids)
+    return [
+        _own_out(booking, settings, calendar, found.get(booking.id), booking.id in written)
+        for booking in bookings
+    ]
 
 
 @router.get("/{booking_id}")
@@ -223,7 +242,8 @@ async def booking_details(
     if booking is None:
         raise _not_found()
     found = await calendar_sync.states(db, [booking.id])
-    return _own_out(booking, settings, calendar, found.get(booking.id))
+    written = await meetings.with_content(db, [booking.id])
+    return _own_out(booking, settings, calendar, found.get(booking.id), booking.id in written)
 
 
 @router.delete("/{booking_id}")
@@ -252,7 +272,7 @@ async def cancel_booking(
             status.HTTP_409_CONFLICT, "This booking has already ended and cannot be cancelled."
         ) from error
     sync = await _sync_now(sessions, calendar, booking)
-    return _change_out(booking, settings, sync)
+    return await _change_out(db, booking, settings, sync)
 
 
 @router.post("/{booking_id}/calendar-sync")
@@ -276,7 +296,7 @@ async def resync_calendar(
     if booking is None:
         raise _not_found()
     if not calendar.enabled:
-        return _change_out(booking, settings, "disabled")
+        return await _change_out(db, booking, settings, "disabled")
     await calendar_sync.requeue(db, booking)
     sync = await _sync_now(sessions, calendar, booking)
-    return _change_out(booking, settings, sync)
+    return await _change_out(db, booking, settings, sync)

@@ -4,12 +4,13 @@ Alembic imports this module so that every model is registered on Base.metadata.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -41,6 +42,8 @@ __all__ = [
     "CalendarSyncRecord",
     "Employee",
     "LoginThrottle",
+    "MeetingItem",
+    "MeetingWorkspace",
     "Room",
 ]
 
@@ -401,4 +404,105 @@ class AdminAudit(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     detail: Mapped[dict[str, object]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+
+
+NOTES_MAX_LENGTH = 20_000
+ITEM_TEXT_MAX_LENGTH = 500
+MAX_ITEMS_PER_KIND = 100
+
+
+class ItemKind(StrEnum):
+    AGENDA = "agenda"
+    DECISION = "decision"
+    ACTION = "action"
+
+
+class ItemState(StrEnum):
+    OPEN = "open"
+    DONE = "done"  # an agenda item discussed, an action item completed
+    DROPPED = "dropped"  # an action item its booker decided not to do
+
+
+class MeetingWorkspace(Base):
+    """The private workspace of one booking (migration 0013): its notes.
+
+    One row per booking, created by the first write and never by a read. Only the
+    booking's owner reads or writes it; no route gives it to anyone else, an Office
+    Administrator included. version counts saves of the notes: a save names the
+    version it was typed over and is refused if that is no longer the current one.
+    RESTRICT: bookings are never deleted, and a workspace must not vanish with one.
+    """
+
+    __tablename__ = "meeting_workspaces"
+    __table_args__ = (
+        CheckConstraint(f"char_length(notes) <= {NOTES_MAX_LENGTH}", name="notes_length"),
+        CheckConstraint("version >= 0", name="version_valid"),
+    )
+
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bookings.id", ondelete="RESTRICT"), primary_key=True
+    )
+    notes: Mapped[str] = mapped_column(Text, server_default=text("''"), default="")
+    version: Mapped[int] = mapped_column(Integer, server_default=text("0"), default=0)
+    notes_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class MeetingItem(Base):
+    """An agenda item, a decision or an action item of a workspace (migration 0013).
+
+    id is chosen by the client, so sending the same creation twice makes one row.
+    Only an action item can have an assignee or a due date; the assignee is the one
+    other employee who may see the item (the item alone, never the workspace).
+    done_at is set exactly while state is 'done'.
+    """
+
+    __tablename__ = "meeting_items"
+    __table_args__ = (
+        CheckConstraint("kind IN ('agenda', 'decision', 'action')", name="kind_valid"),
+        CheckConstraint(
+            f"char_length(btrim(text)) BETWEEN 1 AND {ITEM_TEXT_MAX_LENGTH}", name="text_not_blank"
+        ),
+        CheckConstraint(
+            "(kind = 'agenda' AND state IN ('open', 'done'))"
+            " OR (kind = 'decision' AND state = 'open')"
+            " OR (kind = 'action' AND state IN ('open', 'done', 'dropped'))",
+            name="state_valid",
+        ),
+        CheckConstraint(
+            "kind = 'action' OR (assignee_id IS NULL AND due_on IS NULL)",
+            name="action_fields_only_on_actions",
+        ),
+        CheckConstraint("(state = 'done') = (done_at IS NOT NULL)", name="done_at_matches_state"),
+        CheckConstraint("position >= 0", name="position_valid"),
+        Index("ix_meeting_items_booking_kind_position", "booking_id", "kind", "position"),
+        Index(
+            "ix_meeting_items_assignee_id",
+            "assignee_id",
+            postgresql_where=text("assignee_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("meeting_workspaces.booking_id", ondelete="RESTRICT")
+    )
+    kind: Mapped[str] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'open'"), default=ItemState.OPEN)
+    # Declared after every use of sqlalchemy's text() in this class body, which it shadows.
+    text: Mapped[str] = mapped_column(Text)
+    # RESTRICT: employees are deactivated, never deleted.
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    due_on: Mapped[date | None] = mapped_column(Date)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

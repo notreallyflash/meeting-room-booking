@@ -10,7 +10,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import calendar_sync
-from app.api import admin, auth, availability, bookings, health, registration, rooms
+from app.api import admin, auth, availability, bookings, health, meetings, registration, rooms
 from app.body_limit import RequestBodyLimitMiddleware
 from app.config import get_settings
 from app.db import database_tls_summary, get_sessionmaker
@@ -112,6 +112,9 @@ def create_app() -> FastAPI:
     api.include_router(registration.router)
     api.include_router(availability.router)
     api.include_router(bookings.router)
+    api.include_router(meetings.workspace_router)
+    api.include_router(meetings.actions_router)
+    api.include_router(meetings.employees_router)
     api.include_router(rooms.router)
     api.include_router(admin.router)
     app.include_router(api)
