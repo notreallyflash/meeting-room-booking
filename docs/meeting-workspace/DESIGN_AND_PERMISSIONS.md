@@ -1,7 +1,8 @@
 # Atrium Meeting Workspace: design, permissions and security review
 
-**Status: design for implementation, not yet implemented.** Branch
-`feat/atrium-meeting-workspace`. It follows
+**Status: implemented on the feature branch `feat/atrium-meeting-workspace`; not merged,
+not deployed, not available in production.** Where the build differs from this design,
+[IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md) says how and why. It follows
 [the discovery brief](DISCOVERY_AND_PRODUCT_BRIEF.md) and the two privacy decisions the
 owner accepted on 2026-12-31. The prototype that goes with it is
 [prototype/meeting-workspace.html](prototype/meeting-workspace.html): one file, sample
@@ -159,7 +160,7 @@ agenda or decision field to fill by mistake.
   answer does not say whether more people matched.
 - **Throttled per employee.** Each search is counted against the signed-in employee
   in the existing `login_throttles` table (one atomic upsert, as sign-in attempts are
-  counted, under a key of its own). More than 30 searches in one window (the sign-in
+  counted, under a key of its own). More than 40 searches in one window (the sign-in
   window, 15 minutes by default) is refused with 429 and `Retry-After`. The counter is
   in the database, so it holds across processes and restarts. Typing one name costs
   one to three searches because the page waits for a pause before asking; that wait is
@@ -175,7 +176,8 @@ agenda or decision field to fill by mistake.
 meeting_workspaces
   booking_id   uuid PK, FK bookings(id) ON DELETE RESTRICT
   notes        text NOT NULL DEFAULT ''        CHECK length <= 20000
-  version      integer NOT NULL DEFAULT 1
+  version      integer NOT NULL DEFAULT 0      CHECK >= 0; raised by each notes save
+  notes_saved_at timestamptz NULL
   created_at, updated_at
 
 meeting_items
@@ -220,7 +222,7 @@ with any valid session.
 | A reassigned employee loses access at once | Access is the `assignee_id` column read on each request; nothing is cached or granted separately | Assign to A, reassign to B: A's list no longer has it and A's status change is 404 |
 | An administrator cannot bypass by role | No workspace route uses `CurrentAdmin`, and no admin route reads the new tables | An administrator calls every route for another employee's booking: 404. The admin booking list and search return no workspace content |
 | Employee lookup returns only approved fields | A response model with `id` and `name` only; query filters `is_active` and `password_hash IS NOT NULL`; minimum length, result limit and a per-employee search limit enforced on the server | Response keys asserted exactly; inactive and password-less accounts absent; one-character query 422; never more than eight; signed out 401; the search after the limit is 429 |
-| Invalid or inactive assignees | On create and on any change of assignee the id must be an active, sign-in-capable employee, checked in the same transaction. Unknown, inactive and malformed ids get the same 422 message, so the route does not reveal which accounts exist | Unknown id, inactive employee, malformed id: 422 and no row written. An item whose assignee was deactivated later can still be edited and reassigned by the booker |
+| Invalid or inactive assignees | On create and on any change of assignee the id must be an active, sign-in-capable employee, checked in the same transaction. Unknown, inactive and password-less accounts get the same 422 message, so the route does not reveal which accounts exist; an id that is not a UUID at all is an ordinary validation error and reveals nothing | Unknown id, inactive employee, account without a password, malformed id: 422 and no row written. An item whose assignee was deactivated later can still be edited and reassigned by the booker |
 | An inactive account cannot reach its items | The session lookup already refuses inactive employees, so no route answers them | Deactivate an assignee: their session gets 401; the booker's view marks them inactive |
 | Existence is not revealed | 404 for "not yours" and "does not exist" alike, with one message. Lists are empty rather than refused | Same status and body for both cases |
 | Nothing leaves the database | No workspace text is written to logs, to Google Calendar, to email or to the admin audit table | The calendar event body and captured logs are checked after workspace writes |
