@@ -4,8 +4,17 @@
 decisions, current state and remaining work. Created 2026-12-12; last updated 2026-12-14
 for the production release of `42fc1e7`, the initial production setup and Google Calendar
 going live, and for the README restructure (technical detail moved to
-`docs/REFERENCE.md`). Procedures and
-detailed evidence stay in the records listed in section 12.4.
+`docs/REFERENCE.md`). On 2026-12-23 only the repository facts were brought up to date
+(the release history in section 9, the branch tip and latest CI run in section 12.1, the
+document index in section 12.4, and rules 15 and 18 in section 16), and personal and production-specific identifiers were
+replaced with neutral wording; no production status was re-checked then. Procedures and
+detailed evidence stay in the records listed in section 12.4. On 2026-12-31 section 18
+and one row in section 12.4 were added to link a proposal document, and section 18 was
+refined the same day; no status, decision or verified fact was changed then. Later on
+2026-12-31 a development checkpoint for the unmerged feature branch was recorded (section
+12.5), the future design workstream I and decision D18 were added (sections 4.4, 11, 11.2
+and 13), and D9's row was brought up to date; **no production status was changed or
+re-checked**, and nothing recorded for 2026-12-14 was altered.
 
 **Keeping it true:** update it in the same change as any work that alters a status, a
 decision or a verified fact. Never raise a status beyond the evidence its label requires.
@@ -13,6 +22,10 @@ Where a record and the code disagree, the code and its tests win for what exists
 disagreement is recorded in section 10.4.
 
 ## At a glance (2026-12-14)
+
+This section and section 12.2 record what was observed or reported up to 2026-12-14.
+Nothing in production has been re-checked since. The current state of registration,
+Google Calendar sync and its seven-day token requires owner verification.
 
 **Delivered and running.** Production runs the `42fc1e7` application (PR #3) at schema
 0012 on Render Free, Neon and Brevo. The first Office Administrator and the four rooms are
@@ -33,6 +46,11 @@ cold starts are accepted; Northflank is not approved (D16).
 **Open.** The decisions in section 13, the remaining steps of phases 2 and 5–7 (section
 14) and the V2 scope criteria in section 15.1. Section 15.2 is met for the deployed
 milestone; **V2 as a whole is not complete.**
+
+**Later development, not in production (2026-12-31).** A feature branch,
+`feat/atrium-ux-foundations` at `43a7e51`, holds UX corrections and calendar-sync
+reliability work. It is pushed, **not merged and not deployed**, and changes nothing
+above. Details and its local evidence: section 12.5.
 
 ---
 
@@ -127,9 +145,9 @@ cancelled on 2026-12-13 (section 4.3). Section 5 lists each item with its status
 | Backend | FastAPI, async SQLAlchemy with asyncpg, Pydantic settings, Python 3.13 in the image | Code |
 | Database | PostgreSQL 16 or newer; production Neon 18.7; `btree_gist` for the room-scoped exclusion constraint | Code; Production (0012 migrated) |
 | Migrations | Alembic, linear chain 0001 to 0012, run **by hand**; never by Render; one transaction per upgrade | Code; Production |
-| Hosting | One Render Free Docker web service serving both the built frontend and the API from one origin (`https://meeting-room-booking-zzjb.onrender.com`) | Production (deploy record) |
+| Hosting | One Render Free Docker web service serving both the built frontend and the API from one origin (`https://<service>.onrender.com`; the exact address is on the service's page in the Render dashboard) | Production (deploy record) |
 | Email | Brevo HTTPS API in production (`MAIL_PROVIDER=brevo`); SMTP supported for local use | Code; Mocked integration |
-| Calendar | Google Calendar sync to one shared calendar, design G1.5; on in production since 2026-12-14 | Code; Mocked integration; External verification (local rehearsal 2026-12-13); Production (manual check, owner-reported) |
+| Calendar | Google Calendar sync to one shared calendar, design G1.5; enabled in production on 2026-12-14 | Code; Mocked integration; External verification (local rehearsal 2026-12-13); Production (manual check, owner-reported) |
 | CI | GitHub Actions `.github/workflows/ci.yml` on `deploy/render-neon-brevo`: backend on PostgreSQL 16 and 18.7, frontend tests, type check, lint, build | Local tests (CI) |
 
 Time handling: one office time zone; all day boundaries and booking windows are computed
@@ -194,6 +212,13 @@ them F1 to F9 (C15).
 
 ### 4.4 Visual identity: Clay & Linen
 
+Clay & Linen is Atrium's visual identity and its **default appearance**. Everything in
+the table below is what every employee sees today, and it is the only appearance that
+exists. On 2026-12-31 the owner accepted, **for design and prototyping only**, a future
+direction in which each person may choose their own appearance (workstream I, section
+11.2; D18). If that is ever built, Clay & Linen stays the default and the choice is
+opt-in and per person; until then this section is unchanged.
+
 | Element | Approved value (`frontend/src/index.css`) |
 |---|---|
 | Accent (terracotta) | `#9c4f38`; strong `#7f3e2d`; pressed `#6a3324`; soft `#faf1ec`; clay `#f1ded5` |
@@ -227,7 +252,7 @@ them F1 to F9 (C15).
 
 | # | Decision | Source |
 |---|---|---|
-| GC1 | Real Google Calendar rehearsals use a **separate, spare Google account** (done: the 2026-12-13 rehearsal used one; production uses its own Cloud project and the calendar of the developer's Google account); the owner's **primary Google account is never used for testing**. The owner confirms the account and rehearsal calendar before any real Google action (phase 5, step 1) | Historical project context (section 17); restated by the owner 2026-12-13; consistent with `docs/REFERENCE.md` "Live testing uses a dedicated test account and calendar only" |
+| GC1 | Real Google Calendar rehearsals use a **separate, spare Google account** (done: the 2026-12-13 rehearsal used one; production uses its own Cloud project and a dedicated calendar); the owner's **primary Google account is never used for testing**. The owner confirms the account and rehearsal calendar before any real Google action (phase 5, step 1) | Historical project context (section 17); restated by the owner 2026-12-13; consistent with `docs/REFERENCE.md` "Live testing uses a dedicated test account and calendar only" |
 
 ## 5. Complete feature inventory
 
@@ -333,7 +358,7 @@ exists:
 | F3, uncertain create (0011) | After a create with an unknown outcome, a later cancellation's delete is re-checked about 2 min later and at the end of `GOOGLE_CALENDAR_VERIFY_MINUTES` (15). A heuristic, not a guarantee | Code; Mocked integration only |
 | Monitoring | `/api/v1/health` adds `calendar_sync: off \| ok \| degraded`; a counts-only log line every 5 min; local-only `calendar_sync_status.py` (read-only) and `calendar_sync_retry.py` (dry run by default) that refuse non-local databases | Code; Local tests |
 | User-visible status | Owner-only "Google Calendar" row in booking details ("In your calendar", "Updating… (retried automatically)", "Not in your calendar yet"; for a cancelled booking "Removed from your calendar", "Removing from your calendar…", "Not removed: still in your calendar") with **Try again**; a failure shows an amber notice that stays until dismissed (`af7c666`); notes on the booking and cancellation confirmations; markers in My Bookings; polling every 10 s only while something is pending; nothing shown while sync is off | Code; Local tests (CI) |
-| Production | **On** since 2026-12-14: all three `GOOGLE_*` settings and the client Secret File configured in Render; the shared calendar "Meeting Room Bookings" belongs to the developer's Google account | Production: health `calendar_sync: ok` (observed 2026-12-14); manual end-to-end check (owner-reported) |
+| Production | Enabled on 2026-12-14: all three `GOOGLE_*` settings and the client Secret File configured in Render, with one dedicated shared calendar. The permanent ownership arrangement for the Google Cloud project, OAuth client and shared calendar remains unresolved and awaits the supervisor's decision (D17). | Production: health `calendar_sync: ok` (observed 2026-12-14); manual end-to-end check (owner-reported) |
 
 ### 7.2 Status summary
 
@@ -343,7 +368,7 @@ exists:
 | Frontend sync experience for the booker | Implemented | Code; Local tests (CI); Production (owner's manual check) | — |
 | Admin visibility of sync problems | **Partial** | Admin bookings list carries `calendar_sync`; no admin health view, re-verify, bulk retry or drift audit in the app | Decision required (D9); the bulk retry script has no production path |
 | Backfill of bookings made while sync was off | **Decision required** (D8); none implemented or performed | Code: none. 0009 creates no rows; such bookings show no sync state and are never created in Google unless retried | V2_SPEC B.10 #12 recommended a bounded, admin-run initial sync of future bookings only |
-| OAuth lifecycle in production | **Operational risk.** Audience External, publishing status **Testing**: the refresh token expires seven days after the production sign-in, and sync then fails until someone reconnects (DEPLOYMENT §11). The Cloud project, OAuth client and calendar are personally owned by the developer | Production configuration (owner-reported) | Reconnect before each expiry; permanent arrangement (company ownership, Internal or In production) awaits the supervisor (D7, D17). Personal mode is not being pursued now |
+| OAuth lifecycle in production | **Operational risk.** Audience External, publishing status **Testing**: the refresh token expires seven days after the production sign-in, and sync then fails until someone reconnects (DEPLOYMENT §11). The permanent ownership arrangement for the Google Cloud project, OAuth client and shared calendar remains unresolved and awaits the supervisor's decision (D17). | Production configuration (owner-reported) | Reconnect before each expiry; permanent arrangement (company ownership, Internal or In production) awaits the supervisor (D7, D17). Personal mode is not being pursued now |
 | Time zones | Atrium writes events in `Asia/Kuwait`; the shared calendar's own time zone is `Asia/Riyadh`. Both are UTC+3 with no daylight saving, so times agree; neither setting is to be changed without a decision | Owner-reported | — |
 | Real Google verification | **Done.** Local rehearsal 2026-12-13 on a spare account and throwaway calendar: R0–R8 passed (create, duplicate create, cancel, network outage, hand-deleted event with restore off and on, revoked access and reconnect); evidence `atrium-rehearsal-evidence\g15-live-rehearsal-2026-12-13\` (held outside the repository by the owner). Production 2026-12-14: one booking appeared in the calendar and was removed after cancellation | External verification (owner-run rehearsal); Production (manual, owner-reported; not automated) | — |
 
@@ -359,7 +384,7 @@ exists:
 | S6 | Role protection (`CurrentAdmin`), role read on every request, no request field can set a role | Implemented | Code; Local tests (CI) |
 | S7 | Admin changes and their audit row in one transaction; a failed audit undoes the change | Implemented | Local tests (CI) |
 | S8 | Origin check on state-changing requests; 64 KiB body limit; security headers (CSP frame-ancestors, nosniff, no-store, HSTS in production); trusted client IP only via `cf-connecting-ip` after verification | Implemented; `CLIENT_IP_HEADER` unset in production until DEPLOYMENT §3 checks pass | Code; Local tests |
-| S9 | **Audit append-only is enforced only against the application.** The table owner can TRUNCATE `admin_audit` or drop its trigger. Production very probably runs the API as the Neon owner role. The two-role grant table in `docs/REFERENCE.md` (formerly in the README) predates rooms, sync and audit and is stale | Proposed, not approved: separate migration-owner and application roles with minimal grants | Code (0012 docstring); `docs/REFERENCE.md` |
+| S9 | **Audit append-only is enforced only against the application.** The table owner can TRUNCATE `admin_audit` or drop its trigger. Which database role the production API connects as is not recorded in this repository and requires owner verification; if it is the table owner, this applies to production. The two-role grant table in `docs/REFERENCE.md` (formerly in the README) predates rooms, sync and audit and is stale | Proposed, not approved: separate migration-owner and application roles with minimal grants | Code (0012 docstring); `docs/REFERENCE.md` |
 | S10 | Secrets: never in the repository, chat or logs; `.env` contents never read in development sessions; generated secrets in Render; Google client file kept outside the repository | Implemented as practice and start-up checks | Code; process rule |
 | S11 | Start-up refuses: insecure `DATABASE_URL`, partial `GOOGLE_*`, registration without its mail settings, `SESSION_COOKIE_SECURE=false` with non-loopback origins | Implemented | Code; Local tests |
 | S12 | Operational limits: Neon and production steps are owner-run only; operator scripts refuse non-local databases; the API does not check the schema revision at start-up (health checks are not schema checks) | Recorded constraint | Code; DEPLOYMENT §9 |
@@ -375,12 +400,12 @@ timestamps accepted as UTC.
 | Item | Status | Evidence |
 |---|---|---|
 | Render deploy of `42fc1e7` (PR #3) | **Done** 2026-12-13, manual deploy. Schema unchanged (0012). After the Google settings were added, Render built either `42fc1e7` or `1b92120` (which commit is not recorded; owner to confirm); the application is identical, as `1b92120` changes only the local sign-in helper | Owner-reported |
-| Google Calendar in production | **On** since 2026-12-14: Google Calendar API and OAuth set up in a separate production Cloud project (Desktop client); refresh token created in an isolated local workspace with the fixed helper (PR #5); Secret File and the three `GOOGLE_*` settings in Render; worker starts; `/api/v1/health` 200 `{"status":"ok","database":"ok","calendar_sync":"ok"}` observed 2026-12-14; manual booking-and-cancellation check passed (owner-reported) | Production |
+| Google Calendar in production | Enabled on 2026-12-14: Google Calendar API and OAuth set up in a separate production Cloud project (Desktop client); refresh token created in an isolated local workspace with the fixed helper (PR #5); Secret File and the three `GOOGLE_*` settings in Render; worker starts; `/api/v1/health` 200 `{"status":"ok","database":"ok","calendar_sync":"ok"}` observed 2026-12-14; manual booking-and-cancellation check passed (owner-reported) | Production |
 | Registration (current) | temporarily **enabled** (`{"enabled":true}`, observed 2026-12-14) by the owner's decision, pending the supervisor's evaluation; the long-term onboarding policy is still open (D15) | Production |
 | Post-deploy checks of `42fc1e7` | **Done** 2026-12-13. Observed by a tool: `/api/v1/health/live` 200 `{"status":"ok"}`; `/api/v1/health` 200 `{"status":"ok","database":"ok","calendar_sync":"off"}`; `/api/v1/auth/registration` 200 `{"enabled":false}`; the served bundle `index-DDl2JsaF.js` matches the local build of `af7c666`. Owner-reported: employee sign-in, Day schedule, My Bookings and sign-out; Admin and the audit trail. No booking created | Production |
 | Neon production at revision **0012** | Done 2026-12-12: owner-run reviewed helper, `MIGRATION COMMITTED`, `VERIFICATION: PASS` | Production (owner-reported; DEPLOYMENT §5) |
 | Neon branches | `production`; `backup-before-0012` (at 0004, never written); `rehearsal-0012` (0004 → 0012 rehearsed, PASS). `backup-at-migration` was **not** created | DEPLOYMENT §5 |
-| First Office Administrator (P0–P5) | **Done** 2026-12-13: Faheem Hashim, promoted with the reviewed P0–P5 SQL; the permanent `role.grant` audit row verified | Owner-reported; DEPLOYMENT §12 |
+| First Office Administrator (P0–P5) | **Done** 2026-12-13: the first designated employee account, promoted with the reviewed P0–P5 SQL; the permanent `role.grant` audit row verified | Owner-reported; DEPLOYMENT §12 |
 | Brevo delivery for the current release | **Verified in production** 2026-12-13 in a controlled window: registration enabled temporarily, a real registration email delivered through Render and Brevo, the owner's account registered, password set and signed in; registration then disabled again (`{"enabled":false}` observed). Link reuse **not** tested in production (verified locally). Local test key revoked earlier | Owner-reported; External verification (local); DEPLOYMENT §7 |
 | Auto-Deploy on the live service | **Off**: owner-verified in the Render dashboard 2026-12-13 (not tool-verified); checked again before every future merge | Owner-reported; DEPLOYMENT §9 step 7 |
 | Manual deployment, migration before deploy, Save-only environment edits | Documented | DEPLOYMENT §5, §9 |
@@ -398,10 +423,13 @@ timestamps accepted as UTC.
 | 2026-12-12 13:47 | PR #1 (release) merged into `deploy/render-neon-brevo` (merge `3a78688`); deployed to Render 13:55 | GitHub; Production (deploy record only) |
 | 2026-12-12 16:28 | PR #2 (permanent CI) merged (`6a13f73`); CI passed on PostgreSQL 16 and 18.7 | Local tests (CI) |
 | 2026-12-13 08:28 | Render deploy of `6a13f73` (CI configuration only, same application); how it was started is not recorded (owner to confirm) | Production (deploy record only) |
-| 2026-12-13 | Smoke tests (DEPLOYMENT §9 step 11) against `6a13f73`: health and registration GETs 200 (`ok`, `ok`/`ok`/`off`, `{"enabled":false}`); record sheet 12 of 12 PASS (sign-in; Day view today and next day; one booking created, listed, shown with `calendar_sync` `disabled`, cancelled; `/admin` notice with no Admin API request; Admin API 403; sign-out). One cancelled "Smoke test" booking remains (Classroom, 2026-12-14 08:00–08:30). Not proven in production: overlap prevention and concurrency (CI only), `calendar_sync` writes and 0011, `admin_audit` | Production (GETs observed by a tool; record-sheet checks observed by a scripted browser after the owner signed in; account identity owner-reported, role observed) |
-| 2026-12-13 20:30 | PR #5 merged (`1b92120`): the local Google sign-in helper keeps listening until Google's reply arrives. Helper and its tests only; CI passed (run `49158889572`); no deploy needed | GitHub; Local tests (CI) |
-| 2026-12-14 | Google Calendar switched on in Render (owner); health `calendar_sync: ok`; manual end-to-end check passed | Production (health observed; check owner-reported) |
+| 2026-12-13 | Smoke tests (DEPLOYMENT §9 step 11) against `6a13f73`: health and registration GETs 200 (`ok`, `ok`/`ok`/`off`, `{"enabled":false}`); record sheet 12 of 12 PASS (sign-in; Day view today and next day; one booking created, listed, shown with `calendar_sync` `disabled`, cancelled; `/admin` notice with no Admin API request; Admin API 403; sign-out). One cancelled test booking remains, kept in history. Not proven in production: overlap prevention and concurrency (CI only), `calendar_sync` writes and 0011, `admin_audit` | Production (GETs observed by a tool; record-sheet checks observed by a scripted browser after the owner signed in; account identity owner-reported, role observed) |
 | 2026-12-13 18:36 | PR #3 (UX Batches 1–2, UX audit fixes F02/F03/F04, docs) merged with a normal merge commit, `42fc1e7` (parents `6a13f73`, `af7c666`). Frontend and docs only: no backend, migration, dependency, `render.yaml` or environment change. Post-merge CI run `49147834964` passed (frontend; backend on PostgreSQL 16 and 18.7) | GitHub; Local tests (CI) |
+| 2026-12-13 20:30 | PR #5 merged (`1b92120`): the local Google sign-in helper keeps listening until Google's reply arrives. Helper and its tests only; CI passed twice: the pull-request validation before the merge (run `49158889572`, on the branch commit `dd907e7`) and the post-merge run on `deploy/render-neon-brevo` (run `49160026572`, on `1b92120`); no deploy needed | GitHub; Local tests (CI) |
+| 2026-12-14 | Google Calendar switched on in Render (owner); health `calendar_sync: ok`; manual end-to-end check passed | Production (health observed; check owner-reported) |
+| 2026-12-14 08:46 | PR #4 merged (`bbe5766`): records the Google Calendar go-live and tidies the project documents. Documentation only (`DEPLOYMENT.md`, `README.md` and files under `docs/`). CI run `49247335092` on the merge passed | git; GitHub Actions |
+| 2026-12-14 09:28 | PR #6 merged (`6573ed1`): repository hygiene. Documentation only (`DEPLOYMENT.md`, `README.md`, this roadmap and `docs/V2_SPEC.md`). CI run `49254461913` on the merge passed | git; GitHub Actions |
+| 2026-12-14 11:17 | PR #7 merged (`46d429b`): README redesign, technical detail moved to `docs/REFERENCE.md`, screenshots added under `docs/images/`. Documentation only, plus comment lines in `.env.example`. CI run `49273886459` on the merge passed | git; GitHub Actions |
 
 ## 10. Implemented improvements and bug fixes
 
@@ -500,7 +528,7 @@ None of these is a requirement. Each needs an explicit owner decision before wor
 | Private meetings and the shared privacy policy | V2_SPEC B.6 | Out of scope (cycle 7). If ever approved, the policy must cover every route before any private booking exists |
 | Booking inspector drawer | V2_SPEC B.6 | Deferred |
 | Extended analytics (cancellation rate, busiest hours, seat utilisation report) | V2_SPEC B.6 | Deferred |
-| Admin Google tools: health view, re-verify, drift audit, bulk retry in the app | V2_SPEC B.5 | Decision required (D9) |
+| Admin Google tools: health view, re-verify, drift audit, bulk retry in the app | V2_SPEC B.5 | Decision required (D9). A calendar state mark and filter in Admin → All bookings exist on the unmerged feature branch only (section 12.5); retry, bulk retry, re-verify and drift audit are not built |
 | `.ics` download | V2_SPEC B.5 | Deferred |
 | Re-syncing event locations after a room rename | V2_SPEC B.10 #13 | Deferred (leave existing events) |
 | Live room kiosk | V2_SPEC B.10 #14 | Deferred (recommended) |
@@ -509,6 +537,7 @@ None of these is a requirement. Each needs an explicit owner decision before wor
 | Single sign-on | `docs/REFERENCE.md` "Adding single sign-on later" | Optional, not planned |
 | Separate static frontend hosting (full cold-start fix) | V2_SPEC B.7 | Deferred |
 | "Now" strip with your next booking | UX P8 | Proposed, not approved |
+| Per-user appearance: theme presets, accent colour, light, dark and system modes | Owner, 2026-12-31 | Future enhancement: accepted for design and prototyping as workstream I (section 11.2); not approved for implementation (D18) |
 | Ranking finder results by historical demand | V2_SPEC B.4 | Deferred |
 
 ### 11.1 Future workstream H: Booking Management — Editing & Rescheduling
@@ -565,19 +594,73 @@ whether admins may edit others' bookings and how the booker is told; rules for s
 ended bookings; where change history is stored and who can see it; acceptance criteria and
 tests.
 
+### 11.2 Future workstream I: Personalisation & Appearance
+
+**Status: Future enhancement.** Accepted by the owner on 2026-12-31 **for design and
+prototyping only** (D18). **Not** part of V2, **not** approved for implementation, **no**
+delivery date. It changes none of section 15's criteria. No code, token, setting or
+database change has been made for it. Implementation needs a separate owner approval
+after the design has been reviewed.
+
+**Idea.** Each person can make Atrium feel like their own workspace. Atrium becomes a
+design-led product in which appearance is something the user controls, within limits the
+design sets.
+
+**What the design project explores**
+
+1. Curated theme presets and colour palettes.
+2. A person choosing their own accent colour or palette.
+3. Light, dark and system-following modes.
+4. Supported adjustments such as typography or interface density, where they are useful.
+5. An immediate preview, and a clear reset to the default appearance.
+6. Whether a preference is kept on one device or saved to the account and follows the
+   person across devices. This is an open design question, not a decision. The second
+   option would need a stored preference, and therefore a migration and an API change,
+   each with its own approval. The first keeps a value in the browser; the session
+   design's rule that nothing about a signed-in person is kept in browser storage
+   (section 5.1, sign-in) must be weighed against it in the design, since an appearance choice is
+   not booking data but is still tied to a person.
+
+**Principles the design must keep**
+
+* Personalisation applies to one person. It is never set globally for all employees.
+* Clay & Linen (section 4.4) remains the default and the product's identity. Someone who
+  chooses nothing sees exactly what exists today.
+* The design-token system stays the foundation: a theme is a set of token values, and
+  components keep using semantic token names only.
+* Colour contrast and accessibility are preserved in every preset and for every colour a
+  person may pick. A choice that cannot meet the documented contrast ratios is not offered.
+* Success, warning, danger, booking status, focus and disabled states stay understandable
+  without relying on colour alone, as they are today (section 4.5).
+* Navigation, information hierarchy, keyboard access, screen-reader behaviour and phone
+  usability are not changed by any appearance choice.
+* No arbitrary CSS and no uncontrolled layout customisation.
+* No paid themes, theme marketplace, subscription or external service. Zero additional
+  cost, like every other item.
+
+**Not decided:** the presets themselves; whether a free colour choice is offered or only
+curated palettes; which adjustments beyond colour and mode are worth offering; where the
+preference lives; how a dark mode treats the booking grid and its states; acceptance
+criteria and tests. Each belongs to the design phase.
+
 ## 12. Current verified status (2026-12-14)
+
+The date in this heading is that of the production record in section 12.2, which has not
+been re-checked since. The other subsections carry their own dates: 12.1 was brought up
+to date on 2026-12-23, 12.3 is a local checkpoint of 2026-12-12 and 13, and 12.5 is a
+development checkpoint of 2026-12-31 that is not production.
 
 ### 12.1 Repository
 
 | Item | Value | Evidence |
 |---|---|---|
-| Deployed branch | `deploy/render-neon-brevo` at `1b92120` (merge of PR #5, local helper only; the application is that of `42fc1e7`) | GitHub API |
-| Protected demo worktree | `atrium-g15`, `feat/g15-calendar-sync` at `fb26e15`; runs the local supervisor demo; never modified | git |
-| Development worktree | `atrium-g15-next`; all new work happens here on a branch (`feat/atrium-hardening`, created 2026-12-13 from `6a13f73`, was merged in PR #3) | git |
+| Deployed branch | `deploy/render-neon-brevo` at `46d429b` when checked on 2026-12-23 (merge of PR #7). The three merges after `1b92120` (PRs #4, #6 and #7) changed documentation only, so the application code is still that of `42fc1e7`, with the local sign-in helper of `1b92120`. Which commit Render runs is covered in section 9, not here | git |
+| Protected demo worktree (owner's machine) | `atrium-g15`, `feat/g15-calendar-sync` at `fb26e15`; runs the local supervisor demo; never modified | git |
+| Development worktree (owner's machine) | `atrium-g15-next`; `feat/atrium-hardening` (created 2026-12-13 from `6a13f73`, merged in PR #3) was developed here | git |
 | Migration head | `0012` | Code |
-| Latest CI | Run `49147834964` on `42fc1e7`: success (backend on PostgreSQL 16 and 18.7; frontend). Locally on `af7c666`: frontend 423 tests, tsc, ESLint, build | GitHub Actions; Local tests |
-| Google sign-in workspaces | `atrium-gcal` (rehearsal; its `.env` holds the rehearsal account's settings, whose token expires about 2026-12-20) and `atrium-gcal-prod` (isolated production sign-in at `1b92120`; its `.env` and the local client file are to be deleted once Render is confirmed, DEPLOYMENT §11; owner to confirm) | git |
-| Other worktrees | `atrium-ux` (`ux/step0-baseline` at `15c8d3c`, uncommitted UX work, identical to the snapshot `atrium-ux-baseline\2026-12-12-batch2\full-uncommitted.diff` when checked read-only on 2026-12-13); `atrium-release-fixes` (`42ffdbb`, same tree as `fb26e15`); `atrium-ci-permanent`, `atrium-ci-admin-sql` (CI branches, merged or superseded); `meeting-room-booking` (`feat/v2-multi-room-calendar` at `d30a775`, with uncommitted older Neon tooling) | git worktree list |
+| Latest CI | Run `49273886459` on `46d429b` (the PR #7 merge, documentation only): success, read from GitHub on 2026-12-23. The latest run on an application change is `49147834964` on `42fc1e7`: success (backend on PostgreSQL 16 and 18.7; frontend). Locally on `af7c666`: frontend 423 tests, tsc, ESLint, build | GitHub Actions; Local tests |
+| Google sign-in workspaces (owner's machine) | `atrium-gcal` (rehearsal; its `.env` holds the rehearsal account's settings, whose token expires about 2026-12-20) and `atrium-gcal-prod` (isolated production sign-in at `1b92120`; its `.env` and the local client file are to be deleted once Render is confirmed, DEPLOYMENT §11; owner to confirm) | git |
+| Other worktrees (owner's machine) | `atrium-ux` (`ux/step0-baseline` at `15c8d3c`, uncommitted UX work, identical to the snapshot `atrium-ux-baseline\2026-12-12-batch2\full-uncommitted.diff` when checked read-only on 2026-12-13); `atrium-release-fixes` (`42ffdbb`, same tree as `fb26e15`); `atrium-ci-permanent`, `atrium-ci-admin-sql` (CI branches, merged or superseded); `meeting-room-booking` (`feat/v2-multi-room-calendar` at `d30a775`, with uncommitted older Neon tooling) | git worktree list |
 
 ### 12.2 Production
 
@@ -587,8 +670,8 @@ tests.
 | Render | `42fc1e7` application, deployed manually 2026-12-13 (owner-reported); employee and administrator checks passed (owner-reported); Auto-Deploy off (owner-verified) |
 | Health | `{"status":"ok","database":"ok","calendar_sync":"ok"}` (observed 2026-12-14) |
 | Registration | temporarily **enabled** (`{"enabled":true}`, observed 2026-12-14) by the owner's decision, pending the supervisor's evaluation; the long-term onboarding policy is still open (D15). Production Brevo delivery and a real registration were verified 2026-12-13 in a controlled window (owner-reported) |
-| Google Calendar sync | On since 2026-12-14; OAuth app External, in Testing (seven-day token); shared calendar "Meeting Room Bookings" of the developer's Google account; no backfill (D8) |
-| First Office Administrator | Faheem Hashim, provisioned 2026-12-13 with P0–P5; `role.grant` audit row verified (owner-reported) |
+| Google Calendar sync | Enabled on 2026-12-14; OAuth app External, in Testing (seven-day token); dedicated shared calendar; no backfill (D8). Observed 2026-12-14; no later sign-in is recorded here. The permanent ownership arrangement for the Google Cloud project, OAuth client and shared calendar remains unresolved and awaits the supervisor's decision (D17). |
+| First Office Administrator | The first designated employee account, provisioned 2026-12-13 with P0–P5; `role.grant` audit row verified (owner-reported) |
 | Rooms | Four active: Classroom (capacity unset, unchanged), Meeting Room 10, Workspace 6, Focus Room 4; three `room.create` audit rows verified; no descriptions or amenities (owner-reported) |
 
 ### 12.3 Local checkpoint (2026-12-12, updated 2026-12-13)
@@ -612,13 +695,88 @@ read-only QA. None of it is production evidence.
 | Topic | Document |
 |---|---|
 | Overview, local setup, tests | `README.md` |
+| Local development workflow, scripts, local troubleshooting | `docs/DEVELOPMENT.md` |
+| System structure and flows | `docs/ARCHITECTURE.md` |
+| Database schema and migration history | `docs/DATA_MODEL.md` |
+| Endpoint-by-endpoint API reference | `docs/API_REFERENCE.md` |
 | API contracts, settings, Google behaviour, self-managed hosting | `docs/REFERENCE.md` |
+| Operational diagnosis and escalation | `docs/OPERATIONS_RUNBOOK.md` |
 | Deployment, Neon migration rules, Brevo, first admin (P0–P5) | `DEPLOYMENT.md` |
 | Original V2 design and rationale | `docs/V2_SPEC.md` |
 | Cycle evidence | `docs/*CYCLE*.md` |
 | Room Discovery decisions (cancelled) | `docs/ux/ROOM_DISCOVERY.md` |
+| Proposed future direction (proposal, not approved) | `docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md` (section 18) |
+| Development checkpoint of the unmerged feature branch | Section 12.5 |
 | UX audit reports | `atrium-ux-baseline\` and `atrium-ux-audit\` (held outside the repository by the owner) |
 | Production migration helper and review | `atrium-neon-preflight\production-0012\` (held outside the repository by the owner) |
+
+### 12.5 Development checkpoint (2026-12-31): feature branch, **not production**
+
+Everything in this section is **local development evidence** about a branch that is
+pushed but **not merged and not deployed**. It changes no status in sections 5 to 7 and
+nothing in section 12.2: production still runs the application of `42fc1e7`, and the
+deployed branch is still at `46d429b`.
+
+| Item | Value |
+|---|---|
+| Branch | `feat/atrium-ux-foundations`, based on `21d009e` (the documentation branch of PR #8 at that time) |
+| Latest commit | `43a7e51`, pushed to GitHub on 2026-12-31 |
+| Pull request | None opened. Not merged into `deploy/render-neon-brevo`; not deployed |
+| Migration head | Still `0012`. The branch adds no migration |
+
+**What the branch contains**
+
+| Item | Commit | What it does |
+|---|---|---|
+| U4, request timeouts | `aa089cc` | Separate messages for a timed-out read and a timed-out change; a timed-out read is retried once, a change never |
+| U6, form error focus | `85b85f2` | After a failed submit, focus moves to the first invalid field or to the error message |
+| U3, no "Loading…" on returning to the window | `db06755`, reverted by `c8959f7` | **Reverted and deliberately deferred.** The attempt kept a marker in browser storage, which an older open tab would not write, so a newer tab could go on showing the previous employee's page until the identity check answered. Any future solution must keep identities apart across tabs, including tabs running an older bundle, and must never show cached private information while the identity is uncertain |
+| U7, administrator cancellation feedback | `c16b16b` | Cancelling on an employee's behalf reports the calendar outcome the server returned, instead of assuming the event was removed |
+| U11, administrator dialogs while saving | `c16b16b` | The cancel, room and activation dialogs cannot be closed or resubmitted while a save is in flight |
+| FS-7 stage A, calendar state in Admin | `8435c55` | Admin → All bookings marks a booking whose calendar event is still updating or has failed (not in the calendar, or not removed), and `GET /admin/bookings` accepts `calendar_sync=pending\|failed`, applied before paging |
+| FS-7 stage C1, health accuracy | `49745c1` | A failed sync counts against health only while its booking has not ended |
+| FS-7 stage C2, refused credentials | `43a7e51` | When Google refuses the stored credentials, the booking's row stays pending, no retry attempt is used, it is tried again after the longest delay, and health reports `degraded` until a sync succeeds |
+
+U and FS numbers are those of `docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md`.
+
+**Validation (Local tests; a developer machine and a throwaway local PostgreSQL 18)**
+
+| Check | Result |
+|---|---|
+| Backend, final full run on `43a7e51` | 1,602 passed, 1 skipped, 0 failed, 0 errors |
+| Backend, an earlier full run on the same code | 1 error. That run took far longer than usual and its output was not kept, so the failing test was neither identified nor diagnosed before the successful re-run. Recorded as an unexplained one-off, not as resolved |
+| Backend, focused calendar tests for C2 | 181 passed |
+| Frontend | 480 passed across 23 files, run at stage A. The frontend tree did not change afterwards |
+| Ruff check and format | Clean on the final code |
+| `git diff --check` | Clean |
+| TypeScript build and ESLint | Passed at the stage A frontend validation; not re-run after the backend-only C2 change |
+| GitHub Actions | **No run exists for the feature branch**: CI runs only for the deployed branch and pull requests into it. The earlier documentation run of PR #8 passed |
+| Real browser, phone and screen reader | **Not tested.** Frontend evidence is jsdom only |
+
+**FS-7: what remains**
+
+* **Stage B, administrator retry: not implemented.** No retry endpoint, no migration
+  `0013`, no new audit action and no bulk retry. The audit table's constraints allow only
+  the existing actions, so an audited retry needs a migration, and with it a decided
+  migration path. It still needs D9.
+* **Stage D, worker efficiency: not implemented.** The worker's polling is unchanged.
+* The proposed shortening of the wait a request spends on its own Google attempt is
+  **not implemented**.
+
+**Known limits of C2.** It does not solve every Google sign-in problem; the seven-day
+token (D7, D17) is unchanged.
+
+* The "credentials refused" signal is kept in the process's memory.
+* After a restart it is unknown until a later attempt meets the refusal, which for rows
+  already waiting can take about 30 minutes.
+* More than one process would each hold its own signal. The deployment runs one.
+* A sync that succeeds with a still-cached access token does not prove that the refresh
+  token is healthy.
+* A refusal met only during the background check that an event is still present does not
+  set the signal.
+* A `401` from the Calendar API itself, after a fresh token, remains an ordinary failure
+  that uses attempts.
+* During a long outage rows stay pending, including for bookings that have since ended.
 
 ## 13. Outstanding decisions
 
@@ -632,7 +790,7 @@ read-only QA. None of it is production evidence.
 | D6 | Password reset procedure (self-service email, admin-initiated, or owner-run script) | A reviewed owner-run procedure first (DEPLOYMENT §12) | Accounts that lose their password |
 | D7 | Google OAuth app type: Internal Workspace app, or External "In production" | Avoid "Testing" (7-day tokens). **Interim, 2026-12-14:** sync runs with an External app in Testing; access is renewed about every seven days (operational risk, section 7.2). Personal mode is not being pursued now | A permanent arrangement (D17) |
 | D8 | Backfill: create events for future confirmed bookings made while sync was off | Bounded, admin-run, future bookings only (V2_SPEC B.10 #12). Sync went live 2026-12-14 without one; none implemented or performed | Relying on the calendar for bookings made before 2026-12-14 |
-| D9 | Admin-facing sync tools (health detail, bulk retry, re-verify) and a production path for the operator scripts | None approved | Operating sync in production |
+| D9 | Admin-facing sync tools (health detail, bulk retry, re-verify) and a production path for the operator scripts | None approved. **2026-12-31:** the foundations exist on the unmerged feature branch (section 12.5): a calendar state mark and filter for administrators, and more truthful health. An audited administrator retry, bulk retry and re-verify are **not built** and still need this decision, together with a migration for the new audit action | Operating sync in production; any administrator retry |
 | D10 | Separate database roles to protect the audit trail (S9) | Proposed | Claiming the audit trail is tamper-resistant |
 | D11 | Find a Room Phase 2 (backend finder) | **Moot:** Find a Room cancelled 2026-12-13 (section 4.3) | — |
 | D12 | Move `docker-compose.yml` to PostgreSQL 18 | V2_SPEC B.10 #9 decided 18 for local and CI | Local parity work |
@@ -640,7 +798,8 @@ read-only QA. None of it is production evidence.
 | D14 | `scripts/admin_role.py` refuses port 5432, where the native local database runs: support that case through a reviewed change, or keep one-off audited scripts as the local method | None on record | The next local role change |
 | D15 | Enable registration in production (`REGISTRATION_ENABLED=true`), or leave it off by a recorded decision (section 15.2 #4) | **Decided 2026-12-13:** production delivery verified in a controlled window, then **off by default** until the owner decides the employee onboarding policy. **2026-12-14:** observed enabled; left on temporarily by the owner's decision until the supervisor has evaluated Atrium. The onboarding policy itself remains open | Opening registration to employees |
 | D16 | Move hosting from Render Free to Northflank | Investigated 2026-12-13: Sandbox plan always on, needs a payment card, and the provider says it is not for production; not approved | Any hosting change |
-| D17 | Permanent ownership of the Google Cloud project, OAuth client and shared calendar (now personally owned by the developer): company account, and Internal or In production publishing | Awaits the supervisor's evaluation | Ending the seven-day reconnection |
+| D17 | Permanent ownership of the Google Cloud project, OAuth client and shared calendar: company account, and Internal or In production publishing | Awaits the supervisor's evaluation | Ending the seven-day reconnection |
+| D18 | User-controlled appearance personalisation (workstream I, section 11.2): approve it for implementation after its design has been reviewed. **Already decided 2026-12-31:** accepted for design and prototyping only; implementation is not approved; no delivery date; Clay & Linen stays the default; per person, never global | Design and prototype first, on the existing design tokens, with the accessibility principles of section 11.2 | Any implementation work on workstream I |
 
 ## 14. Ordered completion roadmap
 
@@ -661,10 +820,10 @@ full diff and approved before it is applied.
 Independent of phase 2.
 
 1. Auto-Deploy off (DEPLOYMENT §9 step 7). Done 2026-12-13, owner-verified.
-2. Smoke tests (§9 step 11). Done 2026-12-13: all passed; one cancelled "Smoke test"
-   booking stays in history.
+2. Smoke tests (§9 step 11). Done 2026-12-13: all passed; one cancelled test booking
+   stays in history.
 3. First Office Administrator (§12, P0–P5), Admin views and the audit row. Done
-   2026-12-13: Faheem Hashim; audit row verified.
+   2026-12-13, for the first designated employee account; audit row verified.
 4. D1 and D2: rooms through Admin and Classroom's real details. D2 done 2026-12-13; D1
    open (Classroom unchanged).
 5. Brevo verification (§7), then a controlled registration test. Done 2026-12-13:
@@ -739,7 +898,9 @@ public route can create an admin.
 Only on explicit approval of an item from section 11, each with its own design, decision
 record and phase. Workstream H (section 11.1) may run its design phase when the owner
 chooses; its implementation enters this phase only after D3. It has no delivery date and
-does not affect phases 0–6 or section 15.
+does not affect phases 0–6 or section 15. Workstream I (section 11.2) is the same: its
+design and prototyping may run when the owner chooses, its implementation only after D18,
+with no delivery date.
 
 ## 15. Final acceptance criteria
 
@@ -766,7 +927,7 @@ section 15.1 and the open decisions in section 13 remain.
 1. Production runs the merged code at revision 0012 or later, with smoke tests recorded
    (Production). **Met:** `42fc1e7`, checks in section 9.
 2. At least one Office Administrator exists in production, provisioned with its audit
-   row (Production). **Met:** Faheem Hashim, 2026-12-13.
+   row (Production). **Met:** 2026-12-13, the first designated employee account.
 3. Production has the four approved rooms with real capacities and amenities, or a
    recorded decision explains any exception (Production; D1, D2). **Met with a recorded
    exception:** four rooms; Classroom's capacity unset and no amenities entered, by the
@@ -829,15 +990,13 @@ from the owner's standing instructions and the project's history.
 14. Shell commands that delete, copy or start containers use `set -euo pipefail`,
     validate exact paths before any `rm`, verify each copied file, never copy a `.env`,
     and use disposable, loopback-only containers.
-15. Do not touch other worktrees (`atrium-ux`, `meeting-room-booking`,
-    `atrium-release-fixes`, CI worktrees) unless the task names them. Never use a bare
-    `git stash`; the stash is shared.
+15. Do not touch other worktrees or checkouts of this repository unless the task names
+    them. Never use a bare `git stash`; the stash is shared between worktrees.
 16. Do not add dependencies without showing that existing ones cannot do the job.
 17. Preserve the `fb26e15` booking-dialog safety behaviour and its tests in any UI work.
-18. Never modify the protected worktree `atrium-g15` or its running demo;
-    develop in `atrium-g15-next`. Never use the demo database
-    `atrium_v2_registration` for development tests, and never copy a `.env` between
-    worktrees.
+18. Never copy a `.env` between worktrees or checkouts. On the owner's machine, never
+    modify the protected demo worktree or its running demo (section 12.1), and never use
+    the demo database (section 12.3) for development tests. A fresh clone has neither.
 
 ## 17. Historical project context and reconciliation
 
@@ -863,3 +1022,40 @@ assumption.
 **Not yet available** (gaps, not decisions): the contents of HAAC Projects 0.1 to 0.3
 beyond HC1, which product stage each corresponds to, and any decision agreed there that
 the owner has not yet restated. Each is added only when the owner supplies it.
+
+## 18. Proposed future direction (proposal, 2026-12-31; **not approved**)
+
+[FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md](FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md) is an
+evidence-based assessment of the product, its interface and its architecture, written on
+2026-12-31 from the code at `46d429b` and public sources. It is a **proposal awaiting
+approval**. It decides nothing, changes no status in this document and schedules no
+work. Its proposals are numbered FS-1 to FS-13 so that they cannot be confused with the
+decisions in section 13. Nothing in production was checked for it. FS-13 was added later
+the same day for workstream I (section 11.2), and the document gained a progress note
+for the feature branch of section 12.5.
+
+Its direction in one sentence: before Atrium gains any capability, make it run without
+its developer.
+
+| Group | Proposals | Decisions in section 13 they wait on |
+|---|---|---|
+| Immediate, no application code | **First: FS-3**, owner verification of two production settings (the registration email-domain list and the client-address setting used by sign-in throttling). Both are **unverified**; if wrong, registration could be open to anyone or sign-in could be blocked for everyone. Then FS-1 a permanent Google sign-in, which is a choice of user type and publishing status and is not the same as Google verifying the app. It assesses Personal mode as a fourth route: viable only if the account that owns the shared calendar creates a new project, replacing the current client and token, and only after a rehearsal; D7 records Personal mode as not being pursued, so taking it up needs a new decision. And FS-2 an independent encrypted dump and one rehearsed restore; **it recommends no snapshot on the database host**, because whether one is charged on the free plan is not confirmed | D15; D7, D17; a backup procedure and where a copy may be kept (new, not yet numbered) |
+| Immediate, engineering | FS-4 free repository checks (Dependabot, code and secret scanning, Ruff and an image build in CI); FS-5 a batch of small UX corrections | Owner approval only |
+| Next development phase | FS-6 account lifecycle (password reset and change, administrator deactivate and reactivate); FS-7 calendar sync an administrator can see and recover; FS-8 changing a booking, narrow first scope (workstream H); FS-9 booking rules confirmed and shown in the form; FS-10 a repeatable migration path after 0012; FS-11 a few real-browser checks | D4, D6; D9; D3; D5 |
+| Longer term, only on evidence from use | FS-12 recurring bookings | A new decision: currently Out of scope (section 11) |
+| Longer term, design first | FS-13 personalised appearance (workstream I): design and prototyping only | D18 |
+
+It recommends **against** reviving Find a Room (section 4.3 stands), check-in and
+no-show release, reminders, two-way calendar sync, further dashboards, approval
+workflows and quotas, keep-alive pinging, and any paid service. Zero additional cost
+is a requirement of every proposal. Six of them (FS-1, FS-2, FS-4, FS-6, FS-8 and FS-11)
+are free only on a condition that is not yet confirmed, such as secure
+organisation-controlled storage already existing or the repository staying public; the
+proposal document lists each condition and what happens if it fails.
+
+Adopting any proposal needs the owner's decision, recorded in sections 13 and 14 in the
+usual way. The proposal document itself changes nothing in sections 11, 13 and 14, and
+they remain the authority. Those sections were updated on 2026-12-31 only for what the
+owner decided or what changed in fact: workstream I (sections 11 and 11.2, and one
+sentence in phase 7 of section 14), D18, and the note on D9's row that records the
+feature-branch work of section 12.5. No other proposal has been adopted.

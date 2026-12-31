@@ -2,7 +2,7 @@
 
 ```
 Browser ──HTTPS──> Render web service (Docker, one instance)
-                     ├── React production build   (/, /login, /signup, /bookings, /register/complete, /assets/*)
+                     ├── React production build   (/, /login, /signup, /bookings, /admin, /register/complete, /assets/*)
                      ├── FastAPI                  (/api/v1/*)
                      ├──TLS (verify-full)──> Neon PostgreSQL 18.7 (direct endpoint, Frankfurt)
                      └──HTTPS──────────────> Brevo transactional email API
@@ -34,33 +34,36 @@ been run from 0004 on PostgreSQL 18.7, locally and on the Neon branch `rehearsal
 (section 5). Use client tools (`pg_dump`, `psql`) of at least the server's major version
 (section 6).
 
-**Status (2026-12-13).**
+**Status (2026-12-13).** These are observations of the dates given; the latest is
+2026-12-14. They have not been re-checked since, so the current state of registration,
+Google Calendar sync and its refresh token requires owner verification.
 * Neon `production` was migrated from 0004 to 0012 on 2026-12-12 by the owner, with the
   reviewed helper (section 5). The helper's `verify` passed.
 * PR #1 was merged and `3a78688` deployed to Render on 2026-12-12 (section 9, steps 9
   and 10).
-* Production now runs `42fc1e7`, the merge of PR #3 (frontend and docs only; no
+* Production then ran `42fc1e7`, the merge of PR #3 (frontend and docs only; no
   migration). It was deployed by hand on 2026-12-13 and checked (section 9, step 11).
 * The first Office Administrator is provisioned (step 12), and the three new rooms were
   created through Admin.
 * Production Brevo delivery is verified, with registration enabled only for a controlled
-  test (step 13), then switched off again. Registration is now temporarily **enabled** (`{"enabled":true}`, observed 2026-12-14) by the owner's decision, pending the supervisor's evaluation; the long-term onboarding policy is still open (D15).
-* Google Calendar sync is on since 2026-12-14 (section 11): health reports
+  test (step 13), then switched off again. Registration was afterwards left temporarily **enabled** (`{"enabled":true}`, observed 2026-12-14) by the owner's decision, pending the supervisor's evaluation; the long-term onboarding policy is still open (D15).
+* Google Calendar sync was switched on on 2026-12-14 (section 11): health then reported
   `calendar_sync: ok`.
 
 Every step marked **VERIFY** must be checked on the real services before the supervisor
 is given the address.
 
-The Render service is at **`https://meeting-room-booking-zzjb.onrender.com`**. Render
-appended `-zzjb` to the service name, so wherever this document says
-`https://<service>.onrender.com`, use that exact address.
+The Render service has its own `onrender.com` address, which this document does not
+record. Render appended a random suffix to the service name, so wherever this document
+says `https://<service>.onrender.com`, use the exact address shown on the service's page
+in the Render dashboard.
 
 **History: checks on 2026-12-02** (before 0012, of the code deployed then). Read-only
 checks of the public site, made from outside, showed:
 * `/api/v1/health/live` answers 200;
 * the security headers (HSTS, CSP) are present, and `/openapi.json` is 404;
 * registration is off;
-* `CORS_ORIGINS` accepts the `-zzjb` origin and refuses the address without it;
+* `CORS_ORIGINS` accepts the suffixed origin and refuses the address without the suffix;
 * `/api/v1/health` and sign-in first answered **500**. That is the behaviour of
   a `DATABASE_URL` that does not start with `postgresql+asyncpg://` (section 4),
   which the API now refuses at start-up.
@@ -97,7 +100,7 @@ Set in Render's dashboard (or prompted by `render.yaml`). **Never** commit value
 |---|---|
 | `DATABASE_URL` | Neon **direct** endpoint, converted (section 4), ending in `?ssl=verify-full`. Secret. |
 | `PGSSLROOTCERT` | `/etc/ssl/certs/ca-certificates.crt` (the image's CA bundle). **Required**: without it no database connection can be made (section 4). Not a secret; already in `render.yaml`. |
-| `CORS_ORIGINS` | The address Render shows on the service page, exactly, with no trailing slash: `https://meeting-room-booking-zzjb.onrender.com` (note the `-zzjb` suffix Render added). |
+| `CORS_ORIGINS` | The address Render shows on the service page, exactly, with no trailing slash: `https://<service>.onrender.com` (note the suffix Render added to the service name). |
 | `APP_BASE_URL` | The same origin, character for character. It becomes the start of every verification link. If it is wrong, links point to a site that does not exist, or the API refuses to start once registration is on. |
 | `SESSION_COOKIE_SECURE` | `true` |
 | `API_DOCS_ENABLED` | `false` |
@@ -148,6 +151,12 @@ but never their values):
 `TEST_DATABASE_URL` on Render.
 
 ## 3. Proxy headers and client IPs (**VERIFY** before the supervisor gets access)
+
+> **About this heading.** It is kept as first written, because code and other documents
+> cite this section by its number and name. This document does not record that the
+> verification below has been carried out: the roadmap lists the client IP header checks
+> as "Not verified" (`docs/ATRIUM_MASTER_ROADMAP.md`, section 9), and section 9 of this
+> document lists enabling `CLIENT_IP_HEADER` as an optional later step.
 
 **Why it matters.** Sign-in and registration throttling (limits on repeated attempts)
 count per source IP, as well as per email address. Behind Render, the TCP peer (the
@@ -218,7 +227,7 @@ API at start-up, as does setting `CLIENT_IP_HEADER` together with `TRUSTED_PROXI
   left-most entry is forgeable, and the right-most entry that is not a trusted
   proxy is a **Cloudflare** address unless every Cloudflare range is trusted too.
 * That would need Render's internal proxy range, which Render does not publish.
-  An address seen in the logs (such as the health checker's `10.231.27.132`) is
+  An address seen in the logs (such as the health checker's private `10.x` address) is
   not a documented, permanent range.
 * `FORWARDED_ALLOW_IPS=*`, or a catch-all `TRUSTED_PROXIES` (refused at start-up
   anyway), would let any client choose its address. Never use either. Keep
@@ -244,7 +253,7 @@ action; do not skip one):
 4. **Can it be forged?** From the laptop (Windows PowerShell), make the 11
    attempts for `ip-check-2@example.com` with forged headers on each:
    ```powershell
-   $site = 'https://meeting-room-booking-zzjb.onrender.com'
+   $site = 'https://<service>.onrender.com'   # the exact address from the Render dashboard
    $body = @{ email = 'ip-check-2@example.com'; password = 'not-a-real-password' } | ConvertTo-Json
    $forged = @{ 'X-Forwarded-For' = '203.0.113.77'; 'True-Client-IP' = '203.0.113.78' }
    1..11 | ForEach-Object {
@@ -352,6 +361,8 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
     `<repository>\backend\.venv\Lib\site-packages\certifi\cacert.pem`.
     The production migration helper (section 5) does not need it. Without it the error names
     `C:\Users\<you>\.postgresql\root.crt`.
+    This describes the setting only. It does not authorise running `alembic` by hand
+    against Neon, which section 5 forbids.
 
   Both were checked locally against PostgreSQL 18.7 with TLS required: the
   connection succeeds through a bundle containing the server's CA, and is refused
@@ -387,6 +398,9 @@ postgresql+asyncpg://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?ssl=verif
 
 **Status: done on 2026-12-12.** `production` is at 0012 and the helper's `verify` passed.
 This section is the record of how it was done, and the rules for any later Neon migration.
+The heading is kept as first written, because code and other documents cite this section
+by its number: "do this only after approval" is the rule for any later Neon migration, not
+a step still waiting for this one.
 
 The release target is revision **0012**:
 * 0009: `calendar_sync`;
@@ -419,7 +433,7 @@ of `production`.
 
 **`backup-before-0012` is the only pre-migration branch.** It was made from `production`
 before the rehearsal, at revision 0004. On 2026-12-12, after the migration, the owner read it
-in the Neon console: revision `0004`, 6 employees and 4 bookings, the same counts as the
+in the Neon console: revision `0004`, with the same employee and booking counts as the
 production preflight. Only those counts were compared, not the rows themselves.
 
 **`backup-at-migration` was not created.** Step 2 of the table below was not carried out
@@ -446,6 +460,16 @@ helper below). Never assume a revision: the helper's `status` mode reads it.
   failure normally changes nothing; only `status` can show that it did.
 * In every state, **stop** if `server_version` is not 18.x, if `alembic_version` holds
   more than one row, or if `public` has tables that are not Atrium's.
+
+**Which migration instruction applies where.** The `alembic` commands in the table below
+are not a production procedure. Read the table with this in mind:
+
+| Where | What applies |
+|---|---|
+| Local development and disposable databases on your own machine | The plain Alembic commands in `docs/REFERENCE.md` ("Database migrations") and `docs/DEVELOPMENT.md`. They use the local `.env` |
+| Rehearsal on a Neon branch | Owner only, and only after a decision. The one rehearsal on record is 0004 to 0012 on `rehearsal-0012` (2026-12-12). A rehearsal is the only Neon migration work allowed outside the reviewed helper (roadmap, section 16, rule 6), and it proves nothing about `production` |
+| `production`, from 0004 to 0012 | Only the reviewed helper, run by the owner ("Migrating production", below). Done on 2026-12-12 |
+| `production`, from any other starting state, or to any revision after 0012 | **No reviewed procedure exists.** The helper stops at anything but 0004. Do not type the table's `alembic` commands against Neon: stop, and have a procedure written and reviewed first |
 
 | Starting state (read by `status`) | What to do | Stop instead if |
 |---|---|---|
@@ -617,7 +641,8 @@ onboarding policy.
   deployed Render service, and the owner's account was registered, its password set and
   signed in. Registration was then set back to `false` (`{"enabled":false}` observed).
 * **Not tested in production:** reusing the link (it was refused in the local test).
-* **Current state:** on (`{"enabled":true}`, observed 2026-12-14), left on temporarily by
+* **Last observed state (2026-12-14; the current setting requires owner verification):** on
+  (`{"enabled":true}`), left on temporarily by
   the owner's decision until the supervisor has evaluated Atrium. While it is on, anyone who
   reaches `/signup` can create an employee account; not having shared the address is not
   an access control. The onboarding policy is still open (`docs/ATRIUM_MASTER_ROADMAP.md`,
@@ -747,7 +772,7 @@ in this order, and none may be skipped.
 
 The infrastructure already exists:
 * the Neon project (PostgreSQL 18.7, Frankfurt);
-* **the Render service**, `https://meeting-room-booking-zzjb.onrender.com`. It was
+* **the Render service** (its address is on the service's page in the Render dashboard). It was
   created once; since 2026-12-13 it runs the `42fc1e7` application (steps 10 and 11). **Do not create
   another service or apply the Blueprint (`render.yaml`) again.** A second free service
   would also share the workspace's free hours (section 1).
@@ -806,7 +831,7 @@ The infrastructure already exists:
     stayed unset. The procedure was to read every value first and change only what the
     list below shows as wrong (usually only `ROOM_NAME`). These environment rules applied
     to this release and still hold:
-    * `CORS_ORIGINS` and `APP_BASE_URL` must equal the `-zzjb` origin exactly
+    * `CORS_ORIGINS` and `APP_BASE_URL` must equal the service origin, with its suffix, exactly
       (section 2).
     * `ROOM_NAME` must be `Classroom`.
     * `REGISTRATION_ENABLED` stays `false`.
@@ -835,8 +860,7 @@ The infrastructure already exists:
       * sign-out.
 
       No API answer was a 5xx.
-    * They leave one **cancelled** booking in production, "Smoke test" (Classroom,
-      2026-12-14 08:00 to 08:30), kept in history by design.
+    * They leave one **cancelled** test booking in production, kept in history by design.
     * They do not prove overlap prevention or safety under concurrent booking (the
       evidence for those is CI), any `calendar_sync` write or the 0011 column, or
       `admin_audit`.
@@ -865,8 +889,8 @@ The infrastructure already exists:
     Fix the setting; never weaken `ssl=verify-full`.
 12. **Done 2026-12-13: first Office Administrator.**
 
-    **Status (owner-reported):** Faheem Hashim was promoted, and the `role.grant` audit
-    row was verified. Meeting Room 10, Workspace 6 and Focus Room 4 were then created through
+    **Status (owner-reported):** the first designated employee account was promoted, and the
+    `role.grant` audit row was verified. Meeting Room 10, Workspace 6 and Focus Room 4 were then created through
     Admin, with three `room.create` rows verified; Classroom is unchanged.
 
     **Procedure (section 12, P0 to P5):**
@@ -927,14 +951,22 @@ Google Calendar sync was switched on on 2026-12-14 after section 11 was worked t
 
 ## 11. Google Calendar sync (design G1.5; optional, off by default)
 
-**Status (2026-12-14): on in production.**
+> **About this heading.** "Optional, off by default" describes the application: sync runs
+> only when all three `GOOGLE_*` settings are set, and `render.yaml` gives them no values.
+> It does not describe production, whose status follows. The heading is kept as first
+> written because the README links to it and code cites this section by its number.
+
+**Status (2026-12-14): on in production.** This is the state observed on that date. It has
+not been re-checked since, and this document records no sign-in after it: because the
+refresh token expires seven days after each sign-in, whether sync still works
+requires owner verification.
 * Rehearsed on 2026-12-13 with a spare account and a throwaway calendar: R0–R8 passed,
   including restoring hand-deleted events and reconnecting after revoked access (evidence
   outside Git, in `atrium-rehearsal-evidence`).
-* Production uses its own Google Cloud project and Desktop OAuth client. The shared
-  calendar "Meeting Room Bookings" belongs to the developer's Google account. The project,
-  client and calendar are personally owned by the developer; company ownership is a
-  decision for the supervisor (roadmap D17).
+* Production uses its own Google Cloud project and Desktop OAuth client, and one
+  dedicated shared calendar. The permanent ownership arrangement for the Google Cloud
+  project, OAuth client and shared calendar remains unresolved and awaits the
+  supervisor's decision (D17).
 * The OAuth app is **External, in Testing**, so the refresh token expires **seven days**
   after each sign-in. Reconnect before then (below). Personal mode is not being pursued.
 * Render has the client JSON as a Secret File and all three `GOOGLE_*` settings. The worker
@@ -1101,6 +1133,17 @@ Rules for P1 to P4:
 * Replace `person@example.com` (in P2, P3, P4 and the revoke) and the reason (in P3 and
   the revoke, 3 to 300 characters); change nothing else. Run each statement whole, never a
   highlighted part of it.
+* Check the reason's length yourself before running P3 or the revoke. On this SQL path the
+  database checks only two things:
+  * `ck_admin_audit_reason_length` allows a reason that is NULL or at most 300 characters,
+    and refuses a longer one;
+  * `ck_admin_audit_actor_present` requires a non-NULL reason when `actor_id` is NULL, as
+    it is in P3 and the revoke (the owner's SQL names no actor).
+
+  Neither sets a minimum length, so the database accepts an empty string (`''`) and a
+  reason of one or two characters, and the audit row is then kept permanently. The
+  3-character minimum is enforced only by `scripts/admin_role.py`, which cannot reach
+  Neon.
 * P1 and P4 each hold more than one `SELECT`. If the editor does not show a result for
   every statement, run and check them one at a time.
 * Whether the grant worked is decided by P4's results, not by the editor's message after
@@ -1177,7 +1220,8 @@ Another employee still sees the notice on `/admin`, and the Admin API answers 40
 |---|---|---|
 | `INSERT 0 1` | Probably done: the role and its audit row | P4 (which decides), then P5 |
 | `INSERT 0 0` | Nothing matched (wrong email, already an admin, or deactivated); nothing changed | Run P2 again and find out why. Never loosen the `WHERE` |
-| An error (for example, a reason that is too short or too long) | Rolled back; nothing changed | Correct the email or the reason, then run P3 again |
+| An error (for example, a reason longer than 300 characters) | Rolled back; nothing changed | Correct the email or the reason, then run P3 again |
+| `INSERT 0 1`, but the reason was shorter than 3 characters or empty | Done, with that reason: the database does not refuse a short reason (see the rules above), and the audit row cannot be edited or deleted | Do not try to correct the audit row: the trigger refuses. No procedure for this case has been reviewed, so do not improvise one |
 | Connection lost, tab closed, no result shown, or an unclear message | Unknown | Do not guess: run P4. One more admin and the grant row: done. Otherwise nothing changed: run P3 again. Never only one of the two, because it is one statement. A repeated P3 is safe: on an account that is already an admin it gives `INSERT 0 0` |
 | The wrong person was promoted | | Revoke them (below, with the reason "Granted in error"), then grant the right account. Never delete or edit audit rows: the trigger refuses, and the record of the mistake is wanted |
 | It was run on the wrong branch | `production` is unchanged | Run P1 to P4 on `production`. On the other branch, run the revoke there: the backup branch `backup-before-0012` must not keep the change; on `rehearsal-0012` it may stay |
@@ -1228,7 +1272,7 @@ Administrator** means work done in Atrium's Admin tab.
 | Every 5 minutes, in Render's log, when investigating | The counts line `Google Calendar sync: ok pending=… failed=…` | Owner | Section 11 |
 | Before every merge into `deploy/render-neon-brevo` | Auto-Deploy is still off on the live service | Owner | Section 9, step 7 |
 | After every deploy | Smoke tests | Owner | Section 9, step 11 |
-| Whenever the onboarding decision changes | `GET /api/v1/auth/registration` matches the decided state (currently on, temporarily) | Owner | Section 7; roadmap D15 |
+| Whenever the onboarding decision changes | `GET /api/v1/auth/registration` matches the decided state (last observed on, temporarily, on 2026-12-14; the current setting requires owner verification) | Owner | Section 7; roadmap D15 |
 | When room details change | Rooms, capacities and amenities are kept current through Admin → Rooms (audited) | Office Administrator | Section 12; roadmap D1 |
 
 **Backups and recovery.** No scheduled backup of the production database is recorded in

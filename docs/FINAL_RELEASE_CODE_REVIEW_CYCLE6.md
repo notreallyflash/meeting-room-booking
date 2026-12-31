@@ -1,6 +1,14 @@
 # Atrium final release code review (cycle 6)
 
-Reviewed 2026-12-09, before Faheem's own review. Nothing was staged, committed, pushed,
+> **Historical record.** Kept as written on 2026-12-09. The current state, decisions and
+> release history are in `docs/ATRIUM_MASTER_ROADMAP.md` and `DEPLOYMENT.md`. Counts,
+> line numbers and file lists below describe the tree reviewed that day. Where the text
+> cites a `README.md` section, that section has been in `docs/REFERENCE.md` under the same
+> heading since 2026-12-14.
+> Personal names, the production address and local profile paths were replaced with
+> neutral wording on 2026-12-23; nothing else in the body was changed.
+
+Reviewed 2026-12-09, before the owner's own review. Nothing was staged, committed, pushed,
 merged, deployed or migrated. No Neon, Render, Brevo or Google service and no real
 `.env` was accessed. Ports 5432, 5433 and 8100 were not touched.
 
@@ -27,7 +35,7 @@ external service or in production.
 | `git diff --check` | no whitespace errors (**Verified**) |
 | Line endings | no line-ending-only changes (`--numstat` equal with `--ignore-cr-at-eol`); the "LF will be replaced by CRLF" warnings are `core.autocrlf=true` working-copy notices, the repository stays LF (**Verified**) |
 
-Commits on HEAD and not on the target (all authored by Faheem Hashim, no co-author
+Commits on HEAD and not on the target (all authored by the project owner, no co-author
 trailers, **Verified**):
 
 | Commit | Content |
@@ -70,14 +78,14 @@ sha256 `6199ed04430163365c4ee09c791c497887220c61f1708c96e487db1976dbb9d3`, git b
 `6199ed0443016336` (**Verified**).
 
 Provenance search (read-only): not in any commit on any branch, not in the other
-worktree (`C:\Users\HP\meeting-room-booking`), no stash. The only other copies are the
+worktree (`<path-to>\meeting-room-booking`), no stash. The only other copies are the
 assistant's own scratch copies (earliest 2026-12-09 09:02, after the file's 08:58
 modification), all byte-identical.
 
 * **Concern requiring review:** there is no committed or independent baseline. What can
   be shown is that the file has not changed since 08:58 on 2026-12-09 and that it
   agrees with the model and the tests; not who wrote which earlier version. It has
-  only ever been applied to the disposable databases (Neon never ran it). Faheem should
+  only ever been applied to the disposable databases (Neon never ran it). The owner should
   read it in full before committing; it is 103 lines.
 
 Content (**Verified**, by reading and against the live disposable schema): one table,
@@ -262,7 +270,7 @@ No application code changed in cycle 6; only `DEPLOYMENT.md` and the two docs.
 * Operator scripts are local-only.
 * The old deploy running on a 0010 schema is expected to work but untested.
 
-## 11. Files needing Faheem's special attention
+## 11. Files needing the owner's special attention
 
 1. `backend/alembic/versions/20261208_2100_0009_create_calendar_sync.py`: no baseline;
    read in full.
@@ -280,7 +288,7 @@ No application code changed in cycle 6; only `DEPLOYMENT.md` and the two docs.
 1. Read the files in section 11; `git status`; `git diff` of the modified files.
 2. Stage explicitly (`git add -A` after reading `git status`, or by path); confirm both
    migrations and `app/calendar_sync.py` are staged and `.env` is not.
-3. Commit as Faheem Hashim, no co-author trailers. One commit, or split: (a) G1.5 sync
+3. Commit as the project owner, no co-author trailers. One commit, or split: (a) G1.5 sync
    + 0009, (b) 0010 room names, (c) operator scripts and monitoring, (d) docs.
 4. Run the backend and frontend suites once more on the committed tree if memory allows.
 5. Push `feat/g15-calendar-sync`; PR into `deploy/render-neon-brevo` (fast-forward).
