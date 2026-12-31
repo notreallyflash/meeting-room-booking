@@ -334,6 +334,13 @@ async def delete_item(db: AsyncSession, booking: Booking, item_id: uuid.UUID) ->
     """Remove an item of this booking's workspace. Removing it twice is harmless."""
     if _is_cancelled(booking):
         raise BookingCancelledError
+    # The lock reorder_agenda takes, so that a reorder never finds a row it has just
+    # read gone. Only if there is a workspace: deleting nothing creates nothing.
+    await db.execute(
+        select(MeetingWorkspace.booking_id)
+        .where(MeetingWorkspace.booking_id == booking.id)
+        .with_for_update()
+    )
     await db.execute(
         delete(MeetingItem).where(MeetingItem.id == item_id, MeetingItem.booking_id == booking.id)
     )
@@ -476,6 +483,10 @@ def searchable(query: str) -> str | None:
     """The query as it will be searched, or None if it says too little to search for."""
     query = " ".join(query.split())
     if len(query) > EMPLOYEE_SEARCH_MAX_LENGTH:
+        return None
+    # No name contains a control character, and PostgreSQL refuses a NUL in text: such a
+    # query is turned away here, before it is counted or reaches the database.
+    if not query.isprintable():
         return None
     if sum(character.isalnum() for character in query) < EMPLOYEE_SEARCH_MIN_CHARACTERS:
         return None

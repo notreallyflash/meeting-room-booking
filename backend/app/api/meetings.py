@@ -459,9 +459,14 @@ async def set_status(
         raise _refusal(error) from error
     except meetings.ItemNotFoundError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Action item not found") from error
+    # Read back before committing, while the change still holds the row: if the item
+    # is somehow no longer the caller's, nothing is kept and the answer is the usual 404.
+    found = await meetings.assigned_to(db, employee.id, item_id)
+    if not found:
+        await db.rollback()
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Action item not found")
     await db.commit()
-    (action,) = await meetings.assigned_to(db, employee.id, item_id)
-    return _assigned_out(action, settings.tz)
+    return _assigned_out(found[0], settings.tz)
 
 
 # --- Choosing an assignee -----------------------------------------------------------

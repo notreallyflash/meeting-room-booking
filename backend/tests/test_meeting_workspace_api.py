@@ -6,6 +6,7 @@ an item's assignee included), what an assignee is shown, reassignment, deactivat
 cancellation, version conflicts, repeated requests, and the name search with its limit.
 """
 
+import asyncio
 import logging
 import uuid
 from datetime import date, timedelta
@@ -14,8 +15,9 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from app import meetings as meetings_service
 from app.auth import throttle
 from app.models import Booking, Employee, MeetingItem, MeetingWorkspace
 from app.rooms import HQ_ROOM_NAME
@@ -942,7 +944,9 @@ async def test_search_matches_the_start_of_any_word_of_an_active_employees_name(
     assert await search(as_layla, "zz") == []
 
 
-@pytest.mark.parametrize("query", ["", " ", "s", "s ", "%%", "__", "a%", "-- ", "x" * 61])
+@pytest.mark.parametrize(
+    "query", ["", " ", "s", "s ", "%%", "__", "a%", "-- ", "x" * 61, "ab\x00", "sa\x00ra", "ab\x1b"]
+)
 async def test_a_query_that_says_too_little_is_refused(
     as_layla: AsyncClient, staff: None, query: str
 ) -> None:
@@ -998,3 +1002,91 @@ async def test_the_search_limit_starts_again_with_a_new_window(
     await db.commit()
 
     assert (await as_layla.get(f"{API}/employees/search?q=sa")).status_code == 200
+
+
+# --- Found by the independent review (2026-12-31) -----------------------------------
+
+
+async def test_a_refused_query_costs_nothing_and_a_control_character_is_refused_not_an_error(
+    as_layla: AsyncClient, staff: None, db: AsyncSession
+) -> None:
+    """A NUL byte used to pass validation, be counted, and then fail in PostgreSQL (500)."""
+    count = "SELECT coalesce(sum(attempts), 0) FROM login_throttles"
+    before = await db.scalar(text(count))  # signing in is counted in the same table
+    for query in ("ab\x00", "s", "\x00\x00ab"):
+        response = await as_layla.get(f"{API}/employees/search", params={"q": query})
+        assert response.status_code == 422, query
+
+    assert await db.scalar(text(count)) == before
+
+
+async def test_a_status_change_that_loses_a_race_with_reassignment_is_a_404_and_saves_nothing(
+    as_sara: AsyncClient,
+    filled: dict[str, dict],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The item is read back before the change is committed. If it is no longer the
+    caller's by then, the answer is the ordinary 404 and the change is not kept; it
+    used to be committed first and then answered with a 500."""
+    item_id = filled["saras"]["id"]
+    real = meetings_service.assigned_to
+
+    async def gone(db_, employee_id, only=None):  # noqa: ANN001, ANN202
+        return [] if only is not None else await real(db_, employee_id)
+
+    monkeypatch.setattr(meetings_service, "assigned_to", gone)
+
+    response = await as_sara.patch(f"{API}/action-items/{item_id}/status", json={"state": "done"})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Action item not found"}
+    assert (
+        await db.scalar(select(MeetingItem.state).where(MeetingItem.id == uuid.UUID(item_id)))
+        == "open"
+    )
+
+
+async def test_deleting_an_item_waits_for_a_reorder_in_progress(
+    as_layla: AsyncClient, booking: Booking, engine: AsyncEngine
+) -> None:
+    """Delete takes the workspace lock that reorder holds, so a reorder never finds
+    that a row it read has disappeared under it (which ended as a 500)."""
+    first = await add(as_layla, booking, "agenda", "One")
+    second = await add(as_layla, booking, "agenda", "Two")
+
+    async with engine.connect() as other:
+        await other.execute(
+            text("SELECT 1 FROM meeting_workspaces WHERE booking_id = :id FOR UPDATE"),
+            {"id": booking.id},
+        )
+        deleting = asyncio.ensure_future(
+            as_layla.delete(f"{workspace(booking)}/items/{first['id']}")
+        )
+        await asyncio.sleep(0.4)
+        assert not deleting.done()  # held behind the lock
+        await other.rollback()
+    assert (await deleting).status_code == 204
+
+    reordered = await as_layla.put(
+        f"{workspace(booking)}/agenda-order", json={"ids": [second["id"]]}
+    )
+    assert reordered.status_code == 204
+
+
+async def test_reordering_and_deleting_at_once_never_fails(
+    as_layla: AsyncClient, booking: Booking
+) -> None:
+    for _ in range(5):
+        ids = [(await add(as_layla, booking, "agenda", f"Topic {n}"))["id"] for n in range(3)]
+        listed = (await as_layla.get(workspace(booking))).json()["agenda"]
+        order = [item["id"] for item in reversed(listed)]
+
+        reordered, deleted = await asyncio.gather(
+            as_layla.put(f"{workspace(booking)}/agenda-order", json={"ids": order}),
+            as_layla.delete(f"{workspace(booking)}/items/{ids[0]}"),
+        )
+
+        # Either order is fine: the reorder ran first (204), or it found the agenda changed (409).
+        assert reordered.status_code in (204, 409), reordered.text
+        assert deleted.status_code == 204
