@@ -14,17 +14,7 @@ import {
   mediaMatches,
   pageScrolls,
 } from './browserBehaviour'
-import {
-  at,
-  MEETING_ROOM,
-  createFakeApi,
-  HQ_ROOM,
-  NOW,
-  OMAR,
-  sessionChangedElsewhere,
-  TODAY,
-  type FakeApi,
-} from './fakeApi'
+import { at, MEETING_ROOM, createFakeApi, HQ_ROOM, NOW, OMAR, TODAY, type FakeApi } from './fakeApi'
 import { renderApp } from './renderApp'
 
 /**
@@ -74,7 +64,6 @@ describe('coming back to the tab', () => {
     page.scrollByUser(437)
 
     const releaseIdentity = api.hold('GET', '/auth/me')
-    sessionChangedElsewhere() // someone signed in or out in another tab: the pages are hidden meanwhile
     leaveAndReturn()
     expect(await screen.findByText('Loading…')).toBeInTheDocument()
     // The browser resets the scroll when the hidden page shrinks (jsdom does not, so it is modelled).

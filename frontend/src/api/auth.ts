@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { announceSessionChange } from '../auth/sessionMarker'
 import { ApiError, apiRequest, retryRead, retryReadDelay } from './client'
 import type {
   CompleteRegistrationRequest,
@@ -66,12 +65,7 @@ export function useLogin() {
         skipUnauthorizedHandler: true,
         safeToRepeat: true, // signing in twice saves nothing twice
       }),
-    // Other tabs are told twice (auth/sessionMarker.ts): before the request, because the
-    // cookie changes the moment the server answers, even if this tab is then in the
-    // background; and after it, for a tab that checked in between and saw the old session.
-    onMutate: announceSessionChange,
     onSuccess: (employee) => {
-      announceSessionChange()
       // Clear first, so nothing from a previous employee is ever shown to this one.
       clearEmployeeData(queryClient)
       queryClient.setQueryData(SESSION_KEY, employee)
@@ -84,7 +78,6 @@ export function useLogout() {
   return useMutation({
     mutationFn: () =>
       apiRequest<void>('/auth/logout', { method: 'POST', skipUnauthorizedHandler: true }),
-    onMutate: announceSessionChange, // other tabs hide their pages until they have checked
     // Whatever the server answered, forget everything about this employee locally.
     onSettled: () => {
       queryClient.setQueryData(SESSION_KEY, null)

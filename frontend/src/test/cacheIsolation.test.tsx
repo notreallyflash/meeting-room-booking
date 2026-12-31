@@ -3,18 +3,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import { apiRequest } from '../api/client'
-import { SESSION_MARKER_KEY } from '../auth/sessionMarker'
-import {
-  at,
-  createFakeApi,
-  LAYLA,
-  NOW,
-  OMAR,
-  PASSWORD,
-  sessionChangedElsewhere,
-  TODAY,
-  type FakeApi,
-} from './fakeApi'
+import { at, createFakeApi, LAYLA, NOW, OMAR, PASSWORD, TODAY, type FakeApi } from './fakeApi'
 import { renderApp } from './renderApp'
 
 /**
@@ -346,53 +335,7 @@ test('when the session ended in another tab, returning signs this tab out', asyn
   expect(screen.queryByText(LAYLA_PRIVATE)).not.toBeInTheDocument()
 })
 
-test('an ordinary return keeps the page on screen, with focus where it was, while the identity is re-checked', async () => {
-  const api = createFakeApi()
-  withBookings(api)
-  renderApp('/bookings')
-  const row = await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })
-  const past = screen.getByRole('button', { name: 'Past & cancelled' })
-  act(() => past.focus())
-  const listRequests = api.callsTo('GET', '/bookings/mine').length
-  const identityChecks = api.callsTo('GET', '/auth/me').length
-  const releaseIdentity = api.hold('GET', '/auth/me')
-
-  leaveAndReturn()
-
-  // The check is on its way, and the page was never taken away meanwhile.
-  await waitFor(() => expect(api.callsTo('GET', '/auth/me')).toHaveLength(identityChecks + 1))
-  await sleep(50)
-  expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
-  expect(row).toBeVisible()
-  expect(row.closest('[inert]')).toBeNull()
-  expect(past).toHaveFocus()
-
-  releaseIdentity()
-  await waitFor(() => expect(focusManager.isFocused()).toBe(true)) // confirmed
-  expect(screen.getByRole('button', { name: new RegExp(LAYLA_PRIVATE) })).toBe(row) // never remounted
-  expect(past).toHaveFocus()
-  expect(api.callsTo('GET', '/bookings/mine')).toHaveLength(listRequests) // nothing reloaded
-})
-
-test('an ordinary return still signs out, and clears everything, if the session has ended', async () => {
-  const api = createFakeApi()
-  withBookings(api)
-  const { queryClient } = renderApp('/bookings')
-  await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })
-  api.expireSession()
-  const releaseIdentity = api.hold('GET', '/auth/me')
-
-  leaveAndReturn()
-  await sleep(50)
-  expect(screen.queryByText('Loading…')).not.toBeInTheDocument() // nothing says anyone else signed in
-  releaseIdentity()
-
-  await screen.findByRole('button', { name: 'Sign in' })
-  expect(screen.queryByText(LAYLA_PRIVATE)).not.toBeInTheDocument()
-  expect(cachedKeys(queryClient)).toEqual([['session']])
-})
-
-test('a sign-in or sign-out in another tab hides the page until the identity is confirmed, even for the same employee', async () => {
+test('returning as the same employee shows the same data again without reloading it', async () => {
   const api = createFakeApi()
   withBookings(api)
   renderApp('/bookings')
@@ -400,7 +343,6 @@ test('a sign-in or sign-out in another tab hides the page until the identity is 
   const listRequests = api.callsTo('GET', '/bookings/mine').length
   const releaseIdentity = api.hold('GET', '/auth/me')
 
-  sessionChangedElsewhere() // e.g. signed out and in again there
   leaveAndReturn()
   expect(await screen.findByText('Loading…')).toBeInTheDocument()
   expect(
@@ -453,82 +395,6 @@ test('several focus events in a row share one identity check', async () => {
 
   await waitFor(() => expect(screen.queryByText('Loading…')).not.toBeInTheDocument())
   expect(api.callsTo('GET', '/auth/me')).toHaveLength(identityChecks + 1)
-})
-
-test('once another tab’s sign-in has been checked, later returns are ordinary again', async () => {
-  const api = createFakeApi()
-  withBookings(api)
-  renderApp('/bookings')
-  await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })
-
-  sessionChangedElsewhere()
-  leaveAndReturn()
-  await waitFor(() => expect(focusManager.isFocused()).toBe(true))
-
-  const releaseIdentity = api.hold('GET', '/auth/me')
-  leaveAndReturn()
-  await sleep(50)
-  expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: new RegExp(LAYLA_PRIVATE) })).toBeVisible()
-  releaseIdentity()
-})
-
-test('a sign-in in another tab while a check is already in flight hides the page at the next return', async () => {
-  const api = createFakeApi()
-  withBookings(api)
-  renderApp('/bookings')
-  await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })
-  const releaseIdentity = api.hold('GET', '/auth/me')
-
-  leaveAndReturn() // an ordinary return: visible, check in flight
-  await sleep(20)
-  expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
-  api.switchEmployeeElsewhere(OMAR)
-  leaveAndReturn() // back again, now after someone else signed in
-
-  expect(await screen.findByText('Loading…')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: new RegExp(LAYLA_PRIVATE), hidden: true })).not.toBeVisible()
-  releaseIdentity()
-  await signedInAs('Omar Test')
-  expect(screen.queryByText(LAYLA_PRIVATE)).not.toBeInTheDocument()
-})
-
-test.each([
-  { label: 'cannot be read', method: 'getItem' as const },
-  { label: 'cannot be written', method: 'setItem' as const },
-])('where browser storage $label, every return hides the page until confirmed, as before', async ({ method }) => {
-  const storage = vi.spyOn(Storage.prototype, method).mockImplementation(() => {
-    throw new DOMException('The operation is insecure.', 'SecurityError')
-  })
-  hasFocusSpies.push(storage) // restored after the test
-  const api = createFakeApi()
-  withBookings(api)
-  renderApp('/bookings')
-  await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })
-  const releaseIdentity = api.hold('GET', '/auth/me')
-
-  leaveAndReturn()
-
-  expect(await screen.findByText('Loading…')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: new RegExp(LAYLA_PRIVATE), hidden: true })).not.toBeVisible()
-  releaseIdentity()
-  expect(await screen.findByRole('button', { name: new RegExp(LAYLA_PRIVATE) })).toBeVisible()
-})
-
-test('signing in and signing out each leave a new marker for the other tabs', async () => {
-  createFakeApi({ loggedIn: false })
-  const { user } = renderApp('/login')
-  await screen.findByRole('button', { name: 'Sign in' })
-  const before = localStorage.getItem(SESSION_MARKER_KEY)
-
-  await signIn(user, LAYLA.email)
-  await screen.findByText('Layla Test')
-  const signedIn = localStorage.getItem(SESSION_MARKER_KEY)
-  expect(signedIn).not.toBe(before)
-
-  await user.click(screen.getByRole('button', { name: 'Log out' }))
-  await screen.findByRole('button', { name: 'Sign in' })
-  expect(localStorage.getItem(SESSION_MARKER_KEY)).not.toBe(signedIn)
 })
 
 // --- A failed identity check ----------------------------------------------------------------
