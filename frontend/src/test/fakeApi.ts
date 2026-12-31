@@ -14,6 +14,9 @@ import type {
   CalendarSyncStatus,
   Employee,
   Interval,
+  ItemKind,
+  ItemState,
+  MeetingItem,
   Room,
   RoomUtilisation,
   ScheduledBooking,
@@ -76,6 +79,17 @@ export const HUDDLE_ROOM: Room = {
 }
 
 /** Tests run at 09:00 Kuwait time on Sunday 6 December 2026. */
+interface FakeItem extends Omit<MeetingItem, 'assignee'> {
+  assignee_id: string | null
+}
+
+interface FakeWorkspace {
+  notes: string
+  version: number
+  saved_at: string | null
+  items: FakeItem[]
+}
+
 export const NOW = '2026-12-06T09:00:00+03:00'
 export const TODAY = '2026-12-06'
 
@@ -150,6 +164,242 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     utilisation: [] as RoomUtilisation[],
     /** How many /admin requests reached the fake as an administrator. */
     adminRequests: 0,
+    /** Meeting workspaces by booking id. One exists only once something was written. */
+    workspaces: {} as Record<string, FakeWorkspace>,
+    /** Employees besides Layla, Omar and Noura that the name search can find. */
+    colleagues: [] as { id: string; name: string }[],
+    /** Ids of employees who can no longer sign in. */
+    inactive: [] as string[],
+    /** Name searches the signed-in employee may still run in this window. */
+    searchesLeft: 40,
+  }
+
+  function hasContent(bookingId: string): boolean {
+    const workspace = state.workspaces[bookingId]
+    return !!workspace && (workspace.notes !== '' || workspace.items.length > 0)
+  }
+
+  function workspaceOf(bookingId: string): FakeWorkspace {
+    state.workspaces[bookingId] ??= { notes: '', version: 0, saved_at: null, items: [] }
+    return state.workspaces[bookingId]
+  }
+
+  function people(): { id: string; name: string }[] {
+    return [LAYLA, OMAR, NOURA].map((e) => ({ id: e.id, name: e.full_name })).concat(state.colleagues)
+  }
+
+  function itemOut(item: FakeItem): MeetingItem {
+    const person = people().find((p) => p.id === item.assignee_id)
+    return {
+      id: item.id,
+      kind: item.kind,
+      text: item.text,
+      state: item.state,
+      created_at: item.created_at,
+      done_at: item.done_at,
+      due_on: item.due_on,
+      assignee: person ? { ...person, active: !state.inactive.includes(person.id) } : null,
+    }
+  }
+
+  /** Put an item straight into a booking's workspace, as if written earlier. */
+  function addItem(
+    bookingId: string,
+    kind: ItemKind,
+    text: string,
+    extra: Partial<Pick<FakeItem, 'state' | 'due_on' | 'assignee_id'>> = {},
+  ): FakeItem {
+    sequence += 1
+    const item: FakeItem = {
+      id: `10000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
+      kind,
+      text,
+      state: extra.state ?? 'open',
+      created_at: NOW,
+      done_at: extra.state === 'done' ? NOW : null,
+      due_on: extra.due_on ?? null,
+      assignee_id: extra.assignee_id ?? null,
+    }
+    workspaceOf(bookingId).items.push(item)
+    return item
+  }
+
+  function meetingRoute(method: string, path: string, query: URLSearchParams, body: unknown): Response | null {
+    const roomName = (b: StoredBooking) => state.rooms.find((r) => r.id === b.room_id)?.name ?? '?'
+    const everyAction = () =>
+      Object.entries(state.workspaces).flatMap(([bookingId, workspace]) =>
+        workspace.items
+          .filter((item) => item.kind === 'action')
+          .map((item) => ({ item, booking: state.bookings.find((b) => b.id === bookingId)! })),
+      )
+    const assignedOut = ({ item, booking }: { item: FakeItem; booking: StoredBooking }) => ({
+      id: item.id,
+      text: item.text,
+      state: item.state,
+      due_on: item.due_on,
+      done_at: item.done_at,
+      meeting: {
+        title: booking.title,
+        date: booking.start_at.slice(0, 10),
+        room_name: roomName(booking),
+        booked_by: employeeById(booking.owner).full_name,
+      },
+      booking_id: isMine(booking) ? booking.id : null,
+    })
+
+    if (method === 'GET' && path === '/employees/search') {
+      const q = (query.get('q') ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+      if ((q.match(/[\p{L}\p{N}]/gu) ?? []).length < 2) {
+        return json(422, { detail: 'Type at least two letters of a name.' })
+      }
+      state.searchesLeft -= 1
+      if (state.searchesLeft < 0) {
+        return json(429, { detail: 'Too many searches. Try again in a few minutes.' }, { 'Retry-After': '600' })
+      }
+      const found = people()
+        .filter((p) => !state.inactive.includes(p.id))
+        .filter((p) => (' ' + p.name.toLowerCase()).replace(/-/g, ' ').includes(' ' + q) || p.name.toLowerCase().startsWith(q))
+        .sort((a, b) => a.name.localeCompare(b.name))
+      return json(200, found.slice(0, 8))
+    }
+    if (method === 'GET' && path === '/action-items/assigned-to-me') {
+      return json(200, everyAction().filter(({ item }) => item.assignee_id === state.employee.id).map(assignedOut))
+    }
+    if (method === 'GET' && path === '/action-items/assigned-by-me') {
+      const mine = everyAction().filter(
+        ({ item, booking }) => isMine(booking) && item.assignee_id && item.assignee_id !== state.employee.id,
+      )
+      return json(
+        200,
+        mine.map(({ item, booking }) => ({
+          id: item.id,
+          text: item.text,
+          state: item.state,
+          due_on: item.due_on,
+          done_at: item.done_at,
+          assignee: itemOut(item).assignee,
+          booking_id: booking.id,
+          meeting_title: booking.title,
+          meeting_date: booking.start_at.slice(0, 10),
+          room_name: roomName(booking),
+        })),
+      )
+    }
+    const status = path.match(/^\/action-items\/([0-9a-f-]+)\/status$/)
+    if (status && method === 'PATCH') {
+      const found = everyAction().find(({ item }) => item.id === status[1] && item.assignee_id === state.employee.id)
+      if (!found) return json(404, { detail: 'Action item not found' })
+      if (found.item.state === 'dropped') {
+        return json(409, { detail: 'This action item was closed by the person who set it.' })
+      }
+      found.item.state = (body as { state: ItemState }).state
+      found.item.done_at = found.item.state === 'done' ? NOW : null
+      return json(200, assignedOut(found))
+    }
+
+    const match = path.match(/^\/bookings\/([0-9a-f-]+)\/workspace(\/.*)?$/)
+    if (!match) return null
+    const booking = state.bookings.find((b) => b.id === match[1] && isMine(b))
+    // The same answer for someone else's booking as for one that does not exist.
+    if (!booking) return json(404, { detail: 'Booking not found' })
+    const rest = match[2] ?? ''
+    const editable = booking.status === 'confirmed'
+    const cancelled = () =>
+      json(409, { detail: 'This booking was cancelled. Its meeting workspace can no longer be changed.' })
+    const assignable = (id: unknown) => people().some((p) => p.id === id) && !state.inactive.includes(String(id))
+
+    if (method === 'GET' && rest === '') {
+      const workspace = state.workspaces[booking.id] // reading creates nothing
+      const items = (workspace?.items ?? []).map(itemOut)
+      return json(200, {
+        booking: {
+          id: booking.id,
+          title: booking.title,
+          start_at: booking.start_at,
+          end_at: booking.end_at,
+          status: booking.status,
+          room_name: roomName(booking),
+        },
+        editable,
+        notes: workspace?.notes ?? '',
+        notes_version: workspace?.version ?? 0,
+        notes_saved_at: workspace?.saved_at ?? null,
+        agenda: items.filter((i) => i.kind === 'agenda'),
+        decisions: items.filter((i) => i.kind === 'decision'),
+        actions: items.filter((i) => i.kind === 'action'),
+      })
+    }
+    if (method === 'PUT' && rest === '/notes') {
+      if (!editable) return cancelled()
+      const { notes, base_version } = body as { notes: string; base_version: number }
+      const current = state.workspaces[booking.id]
+      const version = current?.version ?? 0
+      if (version !== base_version) {
+        if (version === base_version + 1 && current?.notes === notes) {
+          return json(200, { notes_version: version, notes_saved_at: current.saved_at })
+        }
+        return json(409, { detail: 'These notes were changed somewhere else since you opened them.' })
+      }
+      const workspace = workspaceOf(booking.id)
+      Object.assign(workspace, { notes, version: version + 1, saved_at: inKuwait(Date.now()) })
+      return json(200, { notes_version: workspace.version, notes_saved_at: workspace.saved_at })
+    }
+    if (method === 'POST' && rest === '/items') {
+      if (!editable) return cancelled()
+      const sent = body as { id: string; kind: ItemKind; text: string; assignee_id?: string | null; due_on?: string | null }
+      const existing = state.workspaces[booking.id]?.items.find((i) => i.id === sent.id)
+      if (existing) return json(200, itemOut(existing))
+      if (sent.assignee_id && !assignable(sent.assignee_id)) return json(422, { detail: 'Choose an active employee.' })
+      const item: FakeItem = {
+        id: sent.id,
+        kind: sent.kind,
+        text: sent.text.trim(),
+        state: 'open',
+        created_at: inKuwait(Date.now()),
+        done_at: null,
+        due_on: sent.due_on ?? null,
+        assignee_id: sent.assignee_id ?? null,
+      }
+      workspaceOf(booking.id).items.push(item)
+      return json(201, itemOut(item))
+    }
+    if (method === 'PUT' && rest === '/agenda-order') {
+      if (!editable) return cancelled()
+      const { ids } = body as { ids: string[] }
+      const workspace = workspaceOf(booking.id)
+      const agenda = workspace.items.filter((i) => i.kind === 'agenda')
+      if (ids.length !== agenda.length || agenda.some((i) => !ids.includes(i.id))) {
+        return json(409, { detail: 'The agenda has changed. Reload it and try again.' })
+      }
+      workspace.items = [
+        ...ids.map((id) => agenda.find((i) => i.id === id)!),
+        ...workspace.items.filter((i) => i.kind !== 'agenda'),
+      ]
+      return new Response(null, { status: 204 })
+    }
+    const itemMatch = rest.match(/^\/items\/([0-9a-f-]+)$/)
+    if (itemMatch) {
+      const workspace = state.workspaces[booking.id]
+      const item = workspace?.items.find((i) => i.id === itemMatch[1])
+      if (method === 'DELETE') {
+        if (!editable) return cancelled()
+        if (workspace) workspace.items = workspace.items.filter((i) => i.id !== itemMatch[1])
+        return new Response(null, { status: 204 })
+      }
+      if (method === 'PATCH') {
+        if (!item) return json(404, { detail: 'Item not found' })
+        const change = body as Partial<Pick<FakeItem, 'text' | 'state' | 'due_on' | 'assignee_id'>>
+        const followUp = item.kind === 'action' && Object.keys(change).every((k) => k === 'state' || k === 'assignee_id')
+        if (!editable && !followUp) return cancelled()
+        if (change.assignee_id && change.assignee_id !== item.assignee_id && !assignable(change.assignee_id)) {
+          return json(422, { detail: 'Choose an active employee.' })
+        }
+        Object.assign(item, change)
+        item.done_at = item.state === 'done' ? (item.done_at ?? NOW) : null
+        return json(200, itemOut(item))
+      }
+    }
+    return null
   }
   /** Tokens of links that were "emailed" and not used yet. */
   const links = new Map<string, { full_name: string; email: string; expired?: boolean }>()
@@ -209,6 +459,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
       // As the server: always present on an own booking.
       cancelled_by_office: booking.cancel_reason != null,
       cancel_reason: booking.cancel_reason ?? null,
+      has_workspace: hasContent(booking.id),
     }
   }
 
@@ -532,6 +783,8 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
       if (!room) return json(404, { detail: 'Room not found.' })
       return json(200, availability(day, room, room.name))
     }
+    const meeting = meetingRoute(method, path, query, body)
+    if (meeting) return meeting
     if (method === 'GET' && path === '/bookings/mine') {
       const now = Date.now()
       const own = state.bookings.filter(isMine)
@@ -642,6 +895,9 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     state,
     calls,
     addBooking,
+    addItem,
+    /** A booking's workspace, created if it has none yet (as the first write does). */
+    workspace: workspaceOf,
     /** "Email" a registration link for an address and return its token. */
     /** A link as if emailed; `expired` makes it a genuine link whose time has passed. */
     issueLink(email: string, fullName: string, { expired = false } = {}): string {

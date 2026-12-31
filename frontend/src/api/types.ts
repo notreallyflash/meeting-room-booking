@@ -71,6 +71,8 @@ export interface Booking {
   cancelled_by_office?: boolean
   /** The reason the office gave, shown to the booker. */
   cancel_reason?: string | null
+  /** Whether anything is written in the booking's meeting workspace. */
+  has_workspace?: boolean
 }
 
 /**
@@ -210,4 +212,85 @@ export interface AuditEntry {
   target_id: string
   reason: string | null
   detail: Record<string, unknown>
+}
+
+// --- Meeting Workspace (backend/app/api/meetings.py) ---------------------------------
+
+export type ItemKind = 'agenda' | 'decision' | 'action'
+export type ItemState = 'open' | 'done' | 'dropped'
+
+/** An employee as an assignee: a name, and whether they can still sign in. */
+export interface Person {
+  id: string
+  name: string
+  active: boolean
+}
+
+export interface MeetingItem {
+  id: string
+  kind: ItemKind
+  text: string
+  state: ItemState
+  created_at: string
+  done_at: string | null
+  /** YYYY-MM-DD, an office date. Action items only. */
+  due_on: string | null
+  /** Action items only. */
+  assignee: Person | null
+}
+
+/** The whole workspace, which only the booker of the booking receives. */
+export interface Workspace {
+  booking: {
+    id: string
+    title: string
+    start_at: string
+    end_at: string
+    status: BookingStatus
+    room_name: string
+  }
+  /** False once the booking is cancelled: only action items' state and owner can change. */
+  editable: boolean
+  notes: string
+  notes_version: number
+  notes_saved_at: string | null
+  agenda: MeetingItem[]
+  decisions: MeetingItem[]
+  actions: MeetingItem[]
+}
+
+export interface NotesSaved {
+  notes_version: number
+  notes_saved_at: string | null
+}
+
+/** An action item as its assignee sees it: the item and four facts about its meeting. */
+export interface AssignedAction {
+  id: string
+  text: string
+  state: ItemState
+  due_on: string | null
+  done_at: string | null
+  meeting: { title: string; date: string; room_name: string; booked_by: string }
+  /** Set only when the assignee is also the booker and can open the workspace. */
+  booking_id: string | null
+}
+
+/** An action item in one of your own bookings that someone else owns. */
+export interface DelegatedAction {
+  id: string
+  text: string
+  state: ItemState
+  due_on: string | null
+  done_at: string | null
+  assignee: Person
+  booking_id: string
+  meeting_title: string
+  meeting_date: string
+  room_name: string
+}
+
+export interface EmployeeMatch {
+  id: string
+  name: string
 }

@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { useBooking, useCancelBooking, useRetryCalendarSync } from '../../api/bookings'
 import { errorMessage } from '../../api/client'
 import { useRooms } from '../../api/rooms'
@@ -197,9 +198,21 @@ export function BookingDetailsDialog({ booking, onClose, onCancelled }: BookingD
           ) : (
             <span className="hidden sm:block" />
           )}
-          <Button onClick={onClose} className="w-full sm:w-auto">
-            Close
-          </Button>
+          <span className="flex flex-col-reverse gap-2 sm:flex-row">
+            <Button onClick={onClose} className="w-full sm:w-auto">
+              Close
+            </Button>
+            {/* Own bookings only: the workspace is private to its booker. Opening it creates nothing. */}
+            {booking.is_mine && (
+              <Link
+                to={`/bookings/${booking.id}/meeting`}
+                data-has-workspace={full.data?.has_workspace ?? undefined}
+                className="inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-semibold whitespace-nowrap text-on-accent hover:bg-accent-strong sm:h-9 sm:w-auto sm:px-3.5"
+              >
+                {full.data?.has_workspace || started ? 'Meeting notes' : 'Prepare meeting'}
+              </Link>
+            )}
+          </span>
         </div>
       )}
     </Dialog>

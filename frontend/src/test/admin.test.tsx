@@ -86,7 +86,8 @@ test('on a phone the bottom bar shows "Schedule" on one line; the link is still 
 
   const main = await nav()
   const links = await within(main).findAllByRole('link')
-  expect(links.map((link) => link.textContent)).toEqual(['Schedule', 'My Bookings', 'Admin'])
+  // Four sections for an administrator, so each takes a short label on a phone.
+  expect(links.map((link) => link.textContent)).toEqual(['Schedule', 'Bookings', 'Actions', 'Admin'])
   // The visible word is short; the accessible name stays "Room Schedule".
   expect(within(main).getByRole('link', { name: 'Room Schedule' })).toHaveAttribute('aria-current', 'page')
   expect(within(main).queryByRole('link', { name: 'Schedule' })).not.toBeInTheDocument()

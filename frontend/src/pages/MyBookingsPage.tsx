@@ -109,6 +109,12 @@ function BookingRow({
                 {peopleLabel(booking.attendee_count)}
               </span>
             )}
+            {booking.has_workspace && (
+              <span className="flex items-center gap-1.5 font-medium text-ink-secondary" data-has-workspace>
+                <Icon name="list" size={12} />
+                Meeting notes
+              </span>
+            )}
             {booking.cancelled_by_office && (
               <span className="flex items-center gap-1.5 font-medium text-ink-secondary" data-cancelled-by-office>
                 <Icon name="info" size={12} />

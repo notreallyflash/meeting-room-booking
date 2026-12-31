@@ -4,6 +4,8 @@ import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { ProtectedLayout } from './components/ProtectedLayout'
 import { CompleteRegistrationPage } from './pages/CompleteRegistrationPage'
 import { LoginPage } from './pages/LoginPage'
+import { MeetingWorkspacePage } from './pages/MeetingWorkspacePage'
+import { MyActionsPage } from './pages/MyActionsPage'
 import { MyBookingsPage } from './pages/MyBookingsPage'
 import { SchedulePage } from './pages/SchedulePage'
 import { SignUpPage } from './pages/SignUpPage'
@@ -21,6 +23,9 @@ export function App() {
         <Route element={<ProtectedLayout />}>
           <Route index element={<SchedulePage />} />
           <Route path="bookings" element={<MyBookingsPage />} />
+          {/* The private workspace of one of my bookings; the server refuses anyone else. */}
+          <Route path="bookings/:bookingId/meeting" element={<MeetingWorkspacePage />} />
+          <Route path="actions" element={<MyActionsPage />} />
           {/* Office Administrators only; the tab is shown to them alone (AppShell). */}
           <Route path="admin" element={<AdminOnly />} />
         </Route>

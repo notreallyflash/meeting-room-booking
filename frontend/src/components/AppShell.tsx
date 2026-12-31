@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router'
 import { useLogout } from '../api/auth'
+import { useAssignedToMe } from '../api/meetings'
 import type { Employee } from '../api/types'
 import { clearSessionExpired } from '../auth/sessionExpiry'
 import { initials } from '../lib/initials'
@@ -15,7 +16,8 @@ type NavItem = { to: string; label: string; short?: string; end: boolean }
 
 const NAV: NavItem[] = [
   { to: '/', label: 'Room Schedule', short: 'Schedule', end: true },
-  { to: '/bookings', label: 'My Bookings', end: false },
+  { to: '/bookings', label: 'My Bookings', short: 'Bookings', end: false },
+  { to: '/actions', label: 'My Actions', short: 'Actions', end: false },
 ]
 /** Shown only to Office Administrators; the server checks the role on every admin request. */
 const ADMIN_NAV: NavItem[] = [...NAV, { to: '/admin', label: 'Admin', end: false }]
@@ -48,6 +50,9 @@ export function AppShell({ employee, children }: { employee: Employee; children:
   const nav = employee.role === 'admin' ? ADMIN_NAV : NAV
   const phone = useMediaQuery(PHONE_QUERY)
   usePageTitle(pathname, nav)
+  // How many open action items are assigned to me, beside the My Actions tab.
+  const assigned = useAssignedToMe()
+  const openActions = assigned.data?.filter((action) => action.state === 'open').length ?? 0
 
   return (
     <div className="min-h-screen">
@@ -80,7 +85,13 @@ export function AppShell({ employee, children }: { employee: Employee; children:
                 end={item.end}
                 // The phone shows the short label; the link keeps its full name ("Schedule" is
                 // part of it, so speech input by the visible word still works).
-                aria-label={item.short ? item.label : undefined}
+                aria-label={
+                  item.to === '/actions' && openActions > 0
+                    ? `${item.label}, ${openActions} open`
+                    : item.short
+                      ? item.label
+                      : undefined
+                }
                 className={({ isActive }) =>
                   `relative inline-flex min-w-0 flex-1 items-center justify-center px-2 text-sm font-semibold whitespace-nowrap focus-visible:outline-offset-[-4px] sm:flex-none sm:px-3 ${
                     isActive ? 'text-ink' : 'text-ink-secondary hover:text-ink'
@@ -90,6 +101,15 @@ export function AppShell({ employee, children }: { employee: Employee; children:
                 {({ isActive }) => (
                   <>
                     {phone && item.short ? item.short : item.label}
+                    {item.to === '/actions' && openActions > 0 && (
+                      <span
+                        aria-hidden="true"
+                        data-open-actions
+                        className="ml-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-clay px-1 text-xs font-bold text-accent-strong"
+                      >
+                        {openActions}
+                      </span>
+                    )}
                     {/* Active marker: under the tab in the app bar, on top in the bottom bar. */}
                     {isActive && (
                       <span
