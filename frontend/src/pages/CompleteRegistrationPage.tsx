@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useCompleteRegistration } from '../api/auth'
 import { ApiError, errorMessage } from '../api/client'
@@ -7,6 +7,7 @@ import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { PasswordField } from '../components/ui/Field'
 import { Icon } from '../components/ui/Icon'
+import { useErrorFocus } from '../lib/useErrorFocus'
 
 const PASSWORD_MIN = 12 // matches the backend
 const PASSWORD_MAX = 1024
@@ -50,6 +51,8 @@ export function CompleteRegistrationPage() {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [errors, setErrors] = useState<FieldErrors>({})
+  const form = useRef<HTMLFormElement>(null)
+  const focusFirstInvalid = useErrorFocus(form, complete.error)
 
   useEffect(() => {
     if (location.hash) navigate(location.pathname, { replace: true })
@@ -74,7 +77,7 @@ export function CompleteRegistrationPage() {
     if (!confirm) found.confirm = 'Enter the password again.'
     else if (confirm !== password) found.confirm = 'The passwords do not match.'
     setErrors(found)
-    if (Object.keys(found).length > 0) return
+    if (Object.keys(found).length > 0) return focusFirstInvalid()
     complete.mutate(
       { token, password },
       { onSuccess: () => navigate('/login', { replace: true, state: { registered: true } }) },
@@ -115,7 +118,7 @@ export function CompleteRegistrationPage() {
 
   return (
     <AuthLayout title="Choose your password" subtitle="Last step: your email address is confirmed.">
-      <form onSubmit={submit} noValidate className="space-y-4">
+      <form ref={form} onSubmit={submit} noValidate className="space-y-4">
         {failure && <Alert tone="error">{failure}</Alert>}
         <PasswordField
           label="Password"

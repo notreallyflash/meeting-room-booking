@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link, Navigate } from 'react-router'
 import { useRegister, useRegistrationStatus } from '../api/auth'
 import { ApiError, errorMessage } from '../api/client'
@@ -7,6 +7,7 @@ import { SessionGate } from '../components/SessionGate'
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { TextField } from '../components/ui/Field'
+import { useErrorFocus } from '../lib/useErrorFocus'
 
 const NAME_MAX = 200 // matches the backend
 
@@ -173,6 +174,8 @@ function SignUpForm() {
   const [formError, setFormError] = useState<string | null>(null)
   // Back from Check your email: the name is kept, so the cursor goes to Work email.
   const [returned, setReturned] = useState(false)
+  const form = useRef<HTMLFormElement>(null)
+  const focusFirstInvalid = useErrorFocus(form, formError)
 
   function send(request: Sent['request'], resend: boolean) {
     register.mutate(request, {
@@ -232,7 +235,7 @@ function SignUpForm() {
     const found = validate(fullName, email)
     setErrors(found)
     setFormError(null)
-    if (Object.keys(found).length > 0) return
+    if (Object.keys(found).length > 0) return focusFirstInvalid()
     send({ full_name: fullName.trim(), email: email.trim() }, false)
   }
 
@@ -242,7 +245,7 @@ function SignUpForm() {
       subtitle="We’ll email you a link to confirm your address and choose a password."
       footer={<>Already have an account? {signInLink}</>}
     >
-      <form onSubmit={submit} noValidate className="space-y-4">
+      <form ref={form} onSubmit={submit} noValidate className="space-y-4">
         {formError && <Alert tone="error">{formError}</Alert>}
         <TextField
           label="Full name"

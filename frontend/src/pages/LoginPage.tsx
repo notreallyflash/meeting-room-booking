@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { Link, Navigate, useLocation } from 'react-router'
 import { useLogin, useRegistrationStatus } from '../api/auth'
 import { ApiError, errorMessage } from '../api/client'
@@ -8,6 +8,7 @@ import { SessionGate } from '../components/SessionGate'
 import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
 import { PasswordField, TextField } from '../components/ui/Field'
+import { useErrorFocus } from '../lib/useErrorFocus'
 
 interface FieldErrors {
   email?: string
@@ -34,13 +35,15 @@ function LoginForm({ registered }: { registered: boolean }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [errors, setErrors] = useState<FieldErrors>({})
+  const form = useRef<HTMLFormElement>(null)
+  const focusFirstInvalid = useErrorFocus(form, login.error)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     if (login.isPending) return
     const found = validate(email, password)
     setErrors(found)
-    if (Object.keys(found).length > 0) return
+    if (Object.keys(found).length > 0) return focusFirstInvalid()
     login.mutate(
       { email: email.trim(), password },
       { onSuccess: clearSessionExpired, onError: () => setPassword('') },
@@ -69,7 +72,7 @@ function LoginForm({ registered }: { registered: boolean }) {
         )
       }
     >
-      <form onSubmit={submit} noValidate className="space-y-4">
+      <form ref={form} onSubmit={submit} noValidate className="space-y-4">
         {registered && !failure && (
           <Alert tone="success">Your account is ready. Sign in with your new password.</Alert>
         )}

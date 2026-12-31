@@ -17,6 +17,7 @@ import {
   toApiInstant,
   today,
 } from '../../lib/time'
+import { useErrorFocus } from '../../lib/useErrorFocus'
 import { useNow } from '../../lib/useNow'
 import { Alert } from '../ui/Alert'
 import { Button } from '../ui/Button'
@@ -133,6 +134,9 @@ export function NewBookingDialog({
    * in the same instant is refused too. Released when that request has settled.
    */
   const sending = useRef(false)
+  const form = useRef<HTMLFormElement>(null)
+  // A refused booking (a conflict, say) takes focus to its message; a failed check, to its field.
+  const focusFirstInvalid = useErrorFocus(form, create.error)
   // While a booking is being saved, what it is for (room, date, time) cannot change.
   const saving = create.isPending
 
@@ -209,6 +213,7 @@ export function NewBookingDialog({
       }
     }
     setErrors(found)
+    if (Object.keys(found).length > 0) focusFirstInvalid()
     // Never sent without a time offered right now, whatever the state of the Book button.
     if (unavailable || !room || Object.keys(found).length > 0 || !timeIsValid || start === null || end === null) return
 
@@ -263,7 +268,7 @@ export function NewBookingDialog({
 
   return (
     <Dialog title={`Book ${room?.name ?? 'a room'}`} onClose={close} closeDisabled={saving} size="lg">
-      <form onSubmit={submit} noValidate onFocus={keepClearOfActions} className="space-y-4">
+      <form ref={form} onSubmit={submit} noValidate onFocus={keepClearOfActions} className="space-y-4">
         {failure && <Alert tone="error">{failure}</Alert>}
         <TextField
           label="Title"

@@ -28,6 +28,7 @@ import { Panel } from '../components/ui/Panel'
 import { Toast } from '../components/ui/Toast'
 import { AMENITY_LABELS, amenityLabel } from '../lib/rooms'
 import { addDays, formatDayShort, formatTime, formatTimeRange, officeDay, today } from '../lib/time'
+import { useErrorFocus } from '../lib/useErrorFocus'
 import { PHONE_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { useNow } from '../lib/useNow'
 
@@ -400,17 +401,20 @@ function CancelDialog({
   const [reason, setReason] = useState('')
   const [touched, setTouched] = useState(false)
   const problem = reasonError(reason, true)
+  const form = useRef<HTMLFormElement>(null)
+  const focusFirstInvalid = useErrorFocus(form, cancel.error)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     setTouched(true)
-    if (problem || cancel.isPending) return
+    if (problem) return focusFirstInvalid()
+    if (cancel.isPending) return
     cancel.mutate({ booking, reason: reason.trim() }, { onSuccess: onCancelled })
   }
 
   return (
     <Dialog title="Cancel on the employee’s behalf" onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form ref={form} onSubmit={submit} className="space-y-4" noValidate>
         <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
           <p className="font-semibold break-words">{booking.title}</p>
           <p className="text-ink-secondary">
@@ -555,11 +559,14 @@ function RoomDialog({
     description: description.length > 500 ? 'At most 500 characters.' : undefined,
   }
   const invalid = Object.values(errors).some(Boolean)
+  const form = useRef<HTMLFormElement>(null)
+  const focusFirstInvalid = useErrorFocus(form, save.error)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     setTouched(true)
-    if (invalid || save.isPending) return
+    if (invalid) return focusFirstInvalid()
+    if (save.isPending) return
     const body: RoomInput = {
       name: name.trim(),
       capacity: capacityNumber,
@@ -571,7 +578,7 @@ function RoomDialog({
 
   return (
     <Dialog title={room ? `Edit ${room.name}` : 'New room'} onClose={onClose} size="lg">
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form ref={form} onSubmit={submit} className="space-y-4" noValidate>
         <TextField
           label="Name"
           value={name}
@@ -646,17 +653,20 @@ function ActivationDialog({
   const [touched, setTouched] = useState(false)
   const deactivating = room.is_active
   const problem = reasonError(reason, false)
+  const form = useRef<HTMLFormElement>(null)
+  const focusFirstInvalid = useErrorFocus(form, change.error)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     setTouched(true)
-    if (problem || change.isPending) return
+    if (problem) return focusFirstInvalid()
+    if (change.isPending) return
     change.mutate({ id: room.id, active: !deactivating, reason }, { onSuccess: onDone })
   }
 
   return (
     <Dialog title={`${deactivating ? 'Deactivate' : 'Activate'} ${room.name}?`} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form ref={form} onSubmit={submit} className="space-y-4" noValidate>
         <p className="text-sm">
           {deactivating
             ? 'Employees will no longer see or book this room. Existing bookings are kept, not cancelled.'
