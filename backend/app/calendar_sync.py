@@ -38,6 +38,14 @@ Retries
     Then the row is "failed" until the owner retries it by hand
     (POST /bookings/{id}/calendar-sync), which starts the count again.
 
+Refused credentials
+    When Google refuses the shared credentials (Outcome.credentials: the refresh token
+    expired or was revoked) no call was made and nothing is wrong with the booking. The
+    row stays pending, no attempt is counted, and it is tried again after the longest
+    delay (credentials_retry_seconds()), so reconnecting the account is all it takes for
+    every waiting row to sync. Meanwhile this process's health word is "degraded"
+    (monitor.credentials_rejected).
+
 Recovery after a restart
     Nothing to do at startup: pending rows whose time has come, and rows whose lease
     expired, are exactly what the worker looks for. A booking committed just before a
@@ -99,6 +107,11 @@ def configure(*, verify_window_minutes: int, check_every_minutes: int = 60) -> N
     global _verify_window_seconds, _check_every_seconds
     _verify_window_seconds = verify_window_minutes * 60
     _check_every_seconds = check_every_minutes * 60
+
+
+def credentials_retry_seconds() -> float:
+    """Delay after Google refused the credentials: the longest backoff, jittered alike."""
+    return backoff_seconds(len(BACKOFF_SECONDS))
 
 
 def backoff_seconds(failures: int) -> float:
@@ -355,7 +368,16 @@ async def record(
       process's worker is woken for it once that is committed.
     - Success: synced. Failure: pending with backoff, or failed when retrying cannot
       help or the attempts are used up.
+    - Refused credentials: pending (or still synced, for a check), no attempt counted,
+      due again after the longest backoff.
     """
+    # What Google said about the credentials is true whoever holds the lease now, so it
+    # is noted before anything is written. Only a success withdraws it: an ordinary
+    # failure, or a round with nothing to do, says nothing about them either way.
+    if outcome.credentials:
+        monitor.credentials_rejected = True
+    elif outcome.ok:
+        monitor.credentials_rejected = False
     state, superseded = await _record(sessions, claim, outcome)
     if superseded:
         wake()  # after the commit: the lease is released, so the worker can claim it
@@ -399,6 +421,15 @@ async def _record(
             row.last_error = None
             _next_check(row, now, verifying=verifying)
             return "synced", False
+        if outcome.credentials:
+            # The shared credentials were refused, not this booking's request: it keeps
+            # its attempts and its state, and waits the longest delay like the rest.
+            row.last_error = (outcome.reason or "unknown")[:300]
+            row.next_attempt_at = now + timedelta(seconds=credentials_retry_seconds())
+            if verifying:
+                return "synced", False
+            row.state = "pending"
+            return "pending", False
         row.attempts += 1
         row.last_error = (outcome.reason or "unknown")[:300]
         if verifying:
@@ -748,6 +779,9 @@ class Monitor:
     heartbeat_at: float | None = None  # time.monotonic() of the last round start or end
     last_round_failed: bool = False
     last_success_at: float | None = None  # this process's last synced outcome
+    # Google refused the credentials at this process's last attempt that could tell
+    # (record()). Cleared only by a later success. Read and written on the event loop.
+    credentials_rejected: bool = False
     backlog: Backlog | None = None
     measured_at: float | None = None
     measure_failed: bool = False
@@ -806,8 +840,15 @@ def status(enabled: bool) -> Literal["off", "ok", "degraded"]:
     """One coarse word for the public health check: off, ok or degraded.
 
     degraded: the worker is not running or has stalled, its last round or count failed,
-    the sync of a booking that has not ended has failed for good, or due work has waited
-    over OLDEST_DUE_LIMIT_SECONDS.
+    Google refused the credentials and no sync has succeeded since, the sync of a
+    booking that has not ended has failed for good, or due work has waited over
+    OLDEST_DUE_LIMIT_SECONDS.
+
+    credentials_rejected is this process's own observation. After a restart it is
+    unknown again until the next attempt, which for rows already waiting can be up to
+    credentials_retry_seconds() away; and a success proves only that Google accepted a
+    token, which a still-cached access token can do for a while after the refresh
+    token was revoked.
     """
     if not enabled:
         return "off"
@@ -819,6 +860,7 @@ def status(enabled: bool) -> Literal["off", "ok", "degraded"]:
         and now - monitor.heartbeat_at <= HEARTBEAT_STALE_SECONDS
         and not monitor.last_round_failed
         and not monitor.measure_failed
+        and not monitor.credentials_rejected
         and (
             backlog is None  # not counted yet (the first minute)
             or (backlog.failed == 0 and backlog.oldest_due_seconds <= OLDEST_DUE_LIMIT_SECONDS)

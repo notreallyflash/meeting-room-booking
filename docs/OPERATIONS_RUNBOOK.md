@@ -106,7 +106,7 @@ answer at all. **Read the body, not the status code.**
 | `GET /api/v1/health` reports `"database":"ok"` | One `SELECT 1` succeeded within 2 seconds | That the schema is migrated, that any table exists, or that sign-in works |
 | `GET /api/v1/health` reports `"database":"unavailable"` | That query failed or took longer than 2 seconds, once | Why. The endpoint does not log the reason |
 | `"calendar_sync":"off"` | The three `GOOGLE_*` settings are not all set in this process | |
-| `"calendar_sync":"ok"` | This process's worker is running, its last round and count succeeded, no sync row of a booking that has not ended is `failed`, and no due work has waited more than 15 minutes | That Google holds the right events, or that the token will still work tomorrow |
+| `"calendar_sync":"ok"` | This process's worker is running, its last round and count succeeded, Google has not refused the credentials since this process's last successful sync, no sync row of a booking that has not ended is `failed`, and no due work has waited more than 15 minutes | That Google holds the right events, or that the token will still work tomorrow |
 | `"calendar_sync":"degraded"` | At least one of those conditions does not hold | Which one. See section 7 |
 
 Neither endpoint checks the schema revision. Both stay green on a database that has not
@@ -445,7 +445,7 @@ booking, with **Try again** in its details.
 
 | Pattern | Likely cause |
 |---|---|
-| Every recent booking pending, then failed; `invalid_grant` in the log | The refresh token expired or was revoked. With the OAuth app External and in Testing, this happens seven days after each sign-in |
+| Every recent booking pending and staying pending, health `degraded`; `invalid_grant` in the log | The refresh token expired or was revoked. Nothing is marked failed for this: each booking is tried again about every 30 minutes and syncs by itself once the account is reconnected. With the OAuth app External and in Testing, this happens seven days after each sign-in |
 | Pending for a while, then synced | Google was slow or briefly unavailable, or the service was asleep. Normal |
 | Pending while nobody is using the site | The hosted service sleeps when idle, and nothing is retried while it sleeps. Work resumes at the next request |
 | One booking failed; health `degraded` | Its event was deleted by hand in Google Calendar. By default (`GOOGLE_CALENDAR_RESTORE_DELETED` off) this is marked failed on purpose so that someone sees it |

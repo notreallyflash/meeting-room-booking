@@ -86,6 +86,13 @@ BOOKING_ID_PROPERTY = "mrb_booking_id"
 # cannot fix); a manual retry starts again. disabled: Google Calendar sync is off.
 # The booking itself is saved in every case.
 SyncStatus = Literal["synced", "pending", "failed", "disabled"]
+# What the token endpoint answers (RFC 6749, section 5.2: status 400 or 401 with this
+# "error" code) when it refuses the stored credentials themselves: the refresh token
+# expired or was revoked, or the OAuth client is unknown or may not use it. Nothing
+# about any one booking, and no retry helps until someone reconnects the account.
+# Every other failure of a refresh (network, timeout, 5xx, rate limit, an answer that
+# cannot be read) is an ordinary failure that a retry may fix.
+CREDENTIAL_REJECTIONS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
 # Google's reasons for a 403 that a later retry can fix.
 RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"})
 
@@ -103,12 +110,24 @@ class CalendarError(Exception):
     booking, the event was deleted by hand, a request Google refuses as invalid).
     Everything else (network, timeouts, 5xx, rate limits, an expired or revoked
     refresh token that someone may reconnect) is worth retrying.
+
+    credentials: Google refused the stored credentials when asked for an access token
+    (CREDENTIAL_REJECTIONS). Never permanent: it says nothing about this booking, and
+    it ends when the account is reconnected.
     """
 
-    def __init__(self, message: str, *, permanent: bool = False, unknown: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        permanent: bool = False,
+        unknown: bool = False,
+        credentials: bool = False,
+    ) -> None:
         super().__init__(message)
         self.permanent = permanent
         self.unknown = unknown
+        self.credentials = credentials
 
 
 class SentButUnanswered(http.client.HTTPException):
@@ -129,6 +148,9 @@ class Outcome:
     # A create that may still take effect later (F3): app.calendar_sync then checks,
     # for a while after any deletion, that no event appeared after all.
     unknown: bool = False
+    # Google refused the shared credentials (CalendarError.credentials): the call was
+    # never made. app.calendar_sync keeps the row pending without counting an attempt.
+    credentials: bool = False
 
 
 def _permanent(status: int, reason: str) -> bool:
@@ -359,6 +381,7 @@ class GoogleCalendarSync:
                 permanent=error.permanent,
                 reason=str(error)[:300],
                 unknown=error.unknown and action == "create",
+                credentials=error.credentials,
             )
         except SentButUnanswered as error:  # before OSError: it is not proof of anything
             logger.warning(
@@ -432,7 +455,10 @@ class GoogleCalendarSync:
                 if reason == "invalid_grant"
                 else ""
             )
-            raise CalendarError(f"token refresh answered {status} {reason}{hint}")
+            raise CalendarError(
+                f"token refresh answered {status} {reason}{hint}",
+                credentials=status in (400, 401) and reason in CREDENTIAL_REJECTIONS,
+            )
         answer = _json_object(reply)
         token = answer.get("access_token")
         if not (isinstance(token, str) and token):
