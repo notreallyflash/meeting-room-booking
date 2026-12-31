@@ -20,10 +20,24 @@ documents. Nothing in production was inspected while writing it.
 > 3. Google refusing the stored credentials: the booking's sync stays pending without
 >    using a retry attempt, and health reports `degraded` until a sync succeeds.
 >
-> In this runbook they are the meaning of `"calendar_sync":"ok"` in section 1 and the `invalid_grant` pattern in section 7. **When diagnosing production today:** one failed sync row of any age keeps health `degraded`, and after an expired or revoked refresh token recent bookings go pending and then become failed after about an hour, each needing its owner to retry. Everything else in this document describes the deployed
-> branch as well. The pull request that added this text changed documentation only: it
-> neither integrates nor deploys that code. **Remove or revise this note in the same
-> change that integrates the feature branch.**
+> In this runbook they are the meaning of `"calendar_sync":"ok"` in section 1 and the
+> `invalid_grant` pattern in section 7. Everything else in this document describes the
+> deployed branch as well. The pull request that added this text changed documentation
+> only: it neither integrates nor deploys that code. **Remove or revise this note, and
+> the paragraph "On the deployed branch" in section 7, in the same change that
+> integrates the feature branch.**
+>
+> **When diagnosing production today** (the deployed code, `46d429b`):
+>
+> - `"calendar_sync":"ok"` does **not** mean the Google credentials are working. After
+>   the refresh token expires or is revoked, each booking created or cancelled from
+>   then on goes pending and is retried eight times over about an hour. During that
+>   hour nothing is failed and nothing is overdue, so health can stay `ok`. The early
+>   sign is `invalid_grant` in the log.
+> - When a booking's eighth attempt fails, its sync becomes failed, health turns
+>   `degraded`, and only the booker can retry it.
+> - A failed sync row of any age, including one for a booking that ended long ago,
+>   keeps health `degraded` until that booking is retried successfully.
 
 Related documents:
 
@@ -472,6 +486,22 @@ booking, with **Try again** in its details.
 
 One failed row keeps health `degraded` until that booking is retried successfully.
 `degraded` therefore does not by itself mean that sync is broken now.
+
+**On the deployed branch** (`46d429b`; see the note at the top), two things differ from
+the table above.
+
+- **An expired or revoked refresh token.** The pattern is "recent bookings pending, then
+  failed", and health lags behind it. Each booking created or cancelled after the expiry
+  is tried at once and then again after about 30 seconds, 1, 2, 5, 10, 15 and 30
+  minutes: eight attempts in a little over an hour, longer if the service sleeps in
+  between. Until a booking's eighth attempt fails it is pending and waiting its turn,
+  which health does not count, so health can still say `ok` for about the first hour.
+  Then that booking becomes failed, health becomes `degraded`, and each such booking
+  needs its booker to press **Try again** after the account is reconnected. Bookings
+  that were already synced are not affected. `invalid_grant` appears in the log from
+  the first attempt, so the log shows the problem before health does.
+- **Old failures.** A failed row counts however long ago its booking ended, so the
+  sentence above applies to every failed row, not only to bookings still to come.
 
 ### Authorised action
 

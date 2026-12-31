@@ -645,6 +645,11 @@ criteria and tests. Each belongs to the design phase.
 
 ## 12. Current verified status (2026-12-14)
 
+The date in this heading is that of the production record in section 12.2, which has not
+been re-checked since. The other subsections carry their own dates: 12.1 was brought up
+to date on 2026-12-23, 12.3 is a local checkpoint of 2026-12-12 and 13, and 12.5 is a
+development checkpoint of 2026-12-31 that is not production.
+
 ### 12.1 Repository
 
 | Item | Value | Evidence |
@@ -1049,4 +1054,8 @@ organisation-controlled storage already existing or the repository staying publi
 proposal document lists each condition and what happens if it fails.
 
 Adopting any proposal needs the owner's decision, recorded in sections 13 and 14 in the
-usual way. Until then sections 11, 13 and 14 are unchanged and remain the authority.
+usual way. The proposal document itself changes nothing in sections 11, 13 and 14, and
+they remain the authority. Those sections were updated on 2026-12-31 only for what the
+owner decided or what changed in fact: workstream I (sections 11 and 11.2, and one
+sentence in phase 7 of section 14), D18, and the note on D9's row that records the
+feature-branch work of section 12.5. No other proposal has been adopted.

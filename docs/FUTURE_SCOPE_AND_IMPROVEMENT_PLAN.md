@@ -154,7 +154,8 @@ finder. That is noted for observation, not proposed.
 
 ### 2.5 Decisions already open
 
-The roadmap's section 13 holds seventeen decisions. The ones this plan depends on are
+The roadmap's section 13 holds eighteen decisions (D1 to D18; D18 was added after this
+assessment, for FS-13). The ones this plan depends on are
 D3 (editing), D4 (employee management), D5 (booking policies), D6 (password reset),
 D7 and D17 (Google OAuth arrangement and ownership), D8 (backfill), D9 (admin sync
 tools), D10 (database roles) and D15 (onboarding). Section 11 maps each proposal to them.
@@ -333,8 +334,13 @@ for it (section 8.3).
 
 ## 7. Prioritised improvement opportunities
 
-Twelve proposals. Each is ranked on user impact, engineering value, effort, risk and
-cost. **Every one is a proposal awaiting approval; none is approved or started.**
+Thirteen proposals. Each is ranked on user impact, engineering value, effort, risk and
+cost. **Every one remains a proposal: this document adopts none, and the roadmap's
+decisions are the only record of what is approved.** FS-13 is accepted there for design
+and prototyping only (D18). When the assessment was written none had been started. Since
+then parts of two have been implemented on a feature branch that is **not merged and not
+deployed**: four findings of FS-5, and stages A, C1 and C2 of FS-7. Their "Progress" rows
+say exactly what; nothing else here has been started, and none of it is in production.
 "Complexity" is implementation effort for one developer.
 
 ### Immediate improvements
