@@ -8,8 +8,19 @@ approves nothing, changes no decision and marks nothing as built. Every item in 
 [ATRIUM_MASTER_ROADMAP.md](ATRIUM_MASTER_ROADMAP.md); where this document and the roadmap
 differ about what is decided, the roadmap is right.
 
-Proposals here are numbered **FS-1 to FS-12** so that they cannot be confused with the
-roadmap's decisions (D1 to D17), security items (S1 to S12) or earlier UX proposals
+**Progress note, 2026-12-31 (later the same day).** The assessment below is still the
+one made from `46d429b`, and its findings and line numbers describe that code. Since
+then some of its proposals have been implemented on a feature branch,
+`feat/atrium-ux-foundations` at `43a7e51`: findings U4, U6, U7 and U11 of FS-5, and
+stages A, C1 and C2 of FS-7. That branch is pushed but **not merged and not deployed**,
+so everything this document says about production and about the deployed code still
+holds. FS-5 and FS-7 each carry a "Progress" row, and the roadmap's section 12.5 holds
+the commits and the local test evidence. The same day FS-13 was added, a design-first
+proposal for a personalised appearance that the owner accepted for design and
+prototyping only (roadmap D18).
+
+Proposals here are numbered **FS-1 to FS-13** so that they cannot be confused with the
+roadmap's decisions (D1 to D18), security items (S1 to S12) or earlier UX proposals
 (P7 to P9).
 
 **How the assessment was done**
@@ -80,8 +91,8 @@ life of a booking and of an account. That is a smaller ambition than a feature l
 it is the right one for four rooms. Only after that is true should it grow, and then in
 one direction that real use would justify: recurring bookings.
 
-**Zero additional cost is a strict requirement of this plan, not an estimate.** Six of
-the twelve proposals use only what Atrium already has. The other six are free on a
+**Zero additional cost is a strict requirement of this plan, not an estimate.** Seven of
+the thirteen proposals use only what Atrium already has. The other six are free on a
 condition that has not been confirmed, such as secure storage already existing or the
 repository staying public. Section 10 lists every condition and what happens if it does
 not hold: the proposal is reduced or stops. Nothing is to be paid for, and no trial or
@@ -198,7 +209,8 @@ effort.
 
 The Clay & Linen identity, the phone agenda, the native dialogs with focus return, the
 roving-tabindex grid and the conflict-proof booking form are deliberate and work. No
-visual redesign is recommended.
+visual redesign is recommended. FS-13, added later, is not one: it keeps Clay & Linen as
+the default and explores an opt-in choice of appearance per person on the same tokens.
 
 ## 4. Architecture and engineering findings
 
@@ -558,6 +570,7 @@ has checked and recorded the result.
 | Zero-cost approach | Existing stack; no new dependency |
 | Success | Returning to the tab no longer shows "Loading…" when the same person is signed in; a failed submit moves focus to the error; existing tests still pass and new ones cover each fix |
 | Decision needed | Owner approval only |
+| Progress (2026-12-31, feature branch `43a7e51`, not merged or deployed) | **Done on the branch:** U4, U6, U7 and U11. **U3 was attempted, then reverted and deferred:** its marker in browser storage could let a newer tab keep showing the previous employee's page when an older tab had changed the session. A future U3 must keep identities apart across tabs, older bundles included, and never show cached private information while the identity is uncertain. **Not started:** U8, U9, U10, U13, U14 and the wording in U2. Not checked in a real browser |
 
 ### Next development phase
 
@@ -592,6 +605,28 @@ Each deserves a planned cycle with its own design and review.
 | Zero-cost approach | Existing stack |
 | Success | With one old failed row present, health reports `ok`; after a simulated token expiry and renewal, pending rows recover with no user action |
 | Decision needed | **Yes: owner (D9)** |
+| Progress (2026-12-31, feature branch `43a7e51`, not merged or deployed) | See "FS-7 progress" below |
+
+**FS-7 progress.** The work was split into stages, each its own commit. On the feature
+branch only; production is unchanged.
+
+| Stage | Status | What exists |
+|---|---|---|
+| A. Visibility and filter | **Done on the branch** (`8435c55`) | Admin → All bookings marks a booking whose event is still updating or has failed, telling "not in the calendar" from "not removed"; `GET /admin/bookings` takes `calendar_sync=pending\|failed`, applied before paging. No migration |
+| C1. Health accuracy (A1) | **Done on the branch** (`49745c1`) | A failed row counts against health only while its booking has not ended |
+| C2. Refused credentials (A2) | **Done on the branch** (`43a7e51`) | A refusal by Google's token endpoint leaves the row pending, uses no attempt, retries after the longest delay, and makes health `degraded` until a sync succeeds |
+| B. Administrator retry (A3) | **Not implemented** | No retry endpoint, no migration `0013`, no new audit action, no bulk retry. The audit table accepts only its existing actions, so an audited retry needs a migration and therefore FS-10. Needs D9 |
+| D. Idle-aware worker (A4) | **Not implemented** | Polling is unchanged |
+| Shorter inline wait (A5) | **Not implemented** | The request still waits as before for its own attempt |
+
+Both success criteria above are met in the branch's local tests, with Google replaced by
+a fake; neither has been observed against the real service or in production. C2 has
+limits that the roadmap's section 12.5 lists in full: its signal lives in the process's
+memory, so it is unknown after a restart until the next attempt and would be separate
+in each process; a success with a cached access token does not prove the refresh token
+is healthy; a refusal met only during a presence check does not set it; a `401` from
+the Calendar API itself still uses attempts; and rows stay pending through a long
+outage, even for bookings that have ended. It does not replace FS-1.
 
 #### FS-8. Change a booking without cancelling it
 
@@ -675,6 +710,28 @@ cancellation is low volume and fits the mail allowance.
 | Success | Defined in its own design phase |
 | Decision needed | **Yes: owner; currently out of scope** |
 
+#### FS-13. Personalise Atrium's appearance
+
+Added 2026-12-31 after the assessment, at the owner's direction. It does not come from a
+finding in sections 3 to 5: the assessment found the present identity coherent and
+accessible (section 3.3), and that stands. It is recorded here as a **design-first**
+proposal. The owner accepted it for design and prototyping only (roadmap D18,
+workstream I, section 11.2 there). It is not scheduled and not approved for
+implementation.
+
+| | |
+|---|---|
+| Problem | Everyone sees the same appearance. There is no dark mode and no way for a person to make the tool feel like their own workspace |
+| Evidence | Owner's direction, 2026-12-31. In the code, every colour is a token in `frontend/src/index.css` and components use semantic token names only (roadmap section 4.4), which is what makes a set of alternative values possible without touching components. No user research or usage data supports it yet |
+| Why it matters | Atrium is meant to become a design-led product; a tool used every day is one people like to make their own. A dark mode is also a comfort and accessibility matter for some people |
+| Proposal | **Design and prototype first; build nothing yet.** Explore: curated theme presets and palettes; a person's own accent colour or palette; light, dark and system-following modes; supported adjustments such as typography or density where useful; an immediate preview and a clear reset to the default; and whether the preference stays on one device or is saved to the account. Clay & Linen stays the default, and the choice is per person, never global |
+| Benefit | A product people enjoy using, with a dark mode, without changing how anything works |
+| Complexity | Design: medium. Implementation, if ever approved: medium for device-only presets and modes; higher if saved to the account (a stored preference, an API change and a migration) or if a free colour choice must be held to contrast rules |
+| Dependencies and risks | Every preset and every permitted colour must keep the documented contrast ratios; status, warning, danger, focus and disabled states must stay clear without relying on colour. The booking grid's states need their own dark treatment. Saving to the account depends on FS-10. Keeping it on the device must be weighed against the session design's rule that nothing about a signed-in person is kept in browser storage. Risk of scope growth: no arbitrary CSS, no layout customisation |
+| Zero-cost approach | The existing design tokens and CSS custom properties; the browser's own `prefers-color-scheme`. No library, no paid themes, no marketplace, no subscription, no external service |
+| Success | Defined in its design phase. At the least: a reviewed design and prototype; every offered appearance meets the contrast ratios; a person who chooses nothing sees today's Atrium unchanged |
+| Decision needed | **Yes: owner (D18).** Accepted for design and prototyping; implementation needs a separate approval after the design is reviewed |
+
 Other longer-term candidates, each already recorded in roadmap section 11 and left
 where it is: single sign-on (only if the organisation adopts an identity provider); a
 combined calendar endpoint (only if measurements show the per-room requests hurt);
@@ -696,11 +753,14 @@ database role separation (D10, already proposed there).
 | 10 | FS-10 Migration path | None directly | High | Medium | Medium | 0 |
 | 11 | FS-11 Real-browser checks | None directly | Medium | Medium | Low | 0, conditional |
 | 12 | FS-12 Recurring bookings | Medium | Low | High | High | 0 |
+| 13 | FS-13 Personalised appearance (design first) | Medium | Low | Medium; higher if saved to the account | Low to medium (accessibility, scope growth) | 0 |
 
 FS-3 ranks first because it is the cheapest item here and guards against the two most
 serious consequences, a lock-out of every employee and open registration. Both are
 unverified, which is the reason to check them before anything else. "Conditional" costs
-are explained in section 10.
+are explained in section 10. FS-13 ranks last because it answers no finding and removes
+no risk; its rank says nothing about how much it is wanted, and its design work can run
+whenever the owner chooses because it touches no code.
 
 The order to **do** them differs from the rank because of dependencies: section 9.
 
@@ -722,6 +782,11 @@ phase should make it **run without its developer** before it gains any new capab
    should be recoverable and removable (FS-6).
 4. **Polish what is used daily** (FS-5), not what is used monthly.
 5. **Grow in one direction only when use demands it** (FS-12).
+
+Separately from these five, the owner has set a design direction: Atrium should become a
+design-led product in which each person can choose their own appearance (FS-13). It adds
+no capability and is a design project first, so it does not compete with the order
+above, and it must not delay items 1 to 3.
 
 ### 8.3 Measure before building
 
@@ -766,6 +831,20 @@ FS-9 (after D5), then the design phase and implementation of FS-8 (after D3).
 ### Postponed
 
 FS-12 and every item in the roadmap's section 11 not named above.
+
+### Design only, unscheduled
+
+FS-13. Its design and prototyping need no code change and can run beside any stage when
+the owner chooses. It has no place in the build order until the design has been reviewed
+and the owner approves implementation (D18); if it then needs a stored preference, it
+follows FS-10.
+
+### Progress against these stages (2026-12-31)
+
+On the feature branch `43a7e51`, not merged or deployed: part of stage B (FS-5's U4, U6,
+U7 and U11) and part of stage C (FS-7's stages A, C1 and C2). FS-4 and FS-10 have not
+been started, so FS-7's administrator retry, which needs a migration, has not either.
+Stage A of this roadmap (FS-3, FS-1, FS-2) is the owner's and is not recorded as done.
 
 ### Fix before adding features
 
@@ -879,8 +958,8 @@ enabled for this assessment.**
 
 ### Cost conditions
 
-Zero additional cost is a requirement. Six proposals meet it with nothing left to
-confirm: **FS-3, FS-5, FS-7, FS-9, FS-10 and FS-12** use only the existing code,
+Zero additional cost is a requirement. Seven proposals meet it with nothing left to
+confirm: **FS-3, FS-5, FS-7, FS-9, FS-10, FS-12 and FS-13** use only the existing code,
 settings and tools. The other six are free **on a condition that is not yet confirmed**.
 If a condition fails, the proposal is reduced or stops as the last column says; it is
 never rescued by paying.
@@ -937,7 +1016,7 @@ never rescued by paying.
 | Backup procedure, and whether secure organisation-controlled storage already exists for a dump | Owner; supervisor for the storage | FS-2 | New; not yet numbered in the roadmap. Nothing is to be bought |
 | **Owner verification of the registration domain list and the client-address settings**; then D15, the onboarding policy | Owner, now; supervisor for D15 | FS-3 | First task in this plan. Unverified until the owner checks production |
 | D4, D6: employee management scope and password reset | Owner and supervisor | FS-6 | This plan recommends self-service reset by email plus admin deactivate and reactivate, with role grants staying outside the app |
-| D9: administrator sync tools | Owner | FS-7 | |
+| D9: administrator sync tools | Owner | The rest of FS-7: the audited administrator retry (stage B) | The visibility and reliability foundations (stages A, C1 and C2) are implemented on the unmerged feature branch. The retry is not: it also needs a migration for a new audit action, and so the migration procedure below |
 | D3: booking editing | Owner | FS-8 | This plan recommends a narrow first scope |
 | Notify the booker of an office cancellation (UX audit F01) | Owner | Part of FS-8 | |
 | D5: booking policies | Supervisor | FS-9 | |
@@ -945,6 +1024,7 @@ never rescued by paying.
 | New development dependencies for browser tests | Owner | FS-11 | Roadmap rule 16 |
 | Retention and erasure of personal data | Supervisor | Nothing in this plan | Raised in G8 for a decision; no build proposed |
 | Recurring bookings back into scope | Owner | FS-12 | Currently "Out of scope" |
+| D18: user-controlled appearance personalisation | Owner | Implementation of FS-13 | Accepted 2026-12-31 for design and prototyping only. Implementation is not approved and has no date; it needs a separate approval after the design is reviewed |
 
 ### 11.2 Dependencies between proposals
 
@@ -953,6 +1033,8 @@ never rescued by paying.
 - FS-9 before FS-12 (an advance limit bounds a series).
 - FS-8 before FS-12 (a series needs editing semantics).
 - A4 (idle-aware worker, part of FS-7) before anyone reconsiders monitoring.
+- FS-10 before FS-7's administrator retry (its audit action needs a migration), and
+  before FS-13 if its preference is saved to the account.
 - FS-3 is independent of everything, needs no code, and comes first.
 - FS-1 is independent of the other proposals and should not wait for them.
 
@@ -983,7 +1065,7 @@ never rescued by paying.
 | **A keep-alive pinger or a paid always-on tier** | Against the project's rule and the zero-cost requirement |
 | **A native or offline mobile app** | The phone layout is already purpose-built; offline booking cannot honour the overlap guarantee |
 | **Microservices, a queue, a cache, a component kit, a state library** | One process and one database fit this load; each addition is something a successor must learn and operate |
-| **A visual redesign** | The identity is coherent and accessible |
+| **A visual redesign** | The identity is coherent and accessible. FS-13 is not a redesign: Clay & Linen stays the default and any other appearance is one person's own choice. Arbitrary CSS, layout customisation, paid themes and a theme marketplace stay excluded |
 | **In-app role granting** | Keeping it outside the app means no web request can create an administrator. That is a feature |
 
 **Never introduce without evidence from Atrium's own data:** recurring bookings,
@@ -1030,3 +1112,9 @@ for administrators.
 8. **Test counts** differ by method: the roadmap records 1533 backend tests as run by
    CI; a count of test functions in the source gives about 850 before parametrisation.
    Both describe the same suite.
+9. **Later additions (2026-12-31).** The progress rows under FS-5 and FS-7 report work
+   on an unmerged feature branch, supported by local automated tests only: no real
+   browser, phone or screen reader, no real Google service and nothing in production.
+   FS-13 rests on the owner's direction and on the token structure read in the code; no
+   design, prototype, contrast calculation for other palettes or user research exists
+   for it yet.

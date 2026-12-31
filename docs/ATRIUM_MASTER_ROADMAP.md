@@ -10,7 +10,11 @@ document index in section 12.4, and rules 15 and 18 in section 16), and personal
 replaced with neutral wording; no production status was re-checked then. Procedures and
 detailed evidence stay in the records listed in section 12.4. On 2026-12-31 section 18
 and one row in section 12.4 were added to link a proposal document, and section 18 was
-refined the same day; no status, decision or verified fact was changed then.
+refined the same day; no status, decision or verified fact was changed then. Later on
+2026-12-31 a development checkpoint for the unmerged feature branch was recorded (section
+12.5), the future design workstream I and decision D18 were added (sections 4.4, 11, 11.2
+and 13), and D9's row was brought up to date; **no production status was changed or
+re-checked**, and nothing recorded for 2026-12-14 was altered.
 
 **Keeping it true:** update it in the same change as any work that alters a status, a
 decision or a verified fact. Never raise a status beyond the evidence its label requires.
@@ -42,6 +46,11 @@ cold starts are accepted; Northflank is not approved (D16).
 **Open.** The decisions in section 13, the remaining steps of phases 2 and 5–7 (section
 14) and the V2 scope criteria in section 15.1. Section 15.2 is met for the deployed
 milestone; **V2 as a whole is not complete.**
+
+**Later development, not in production (2026-12-31).** A feature branch,
+`feat/atrium-ux-foundations` at `43a7e51`, holds UX corrections and calendar-sync
+reliability work. It is pushed, **not merged and not deployed**, and changes nothing
+above. Details and its local evidence: section 12.5.
 
 ---
 
@@ -202,6 +211,13 @@ them F1 to F9 (C15).
 | F9 | Out of scope for Find: multi-day search, rescheduling, recurring bookings |
 
 ### 4.4 Visual identity: Clay & Linen
+
+Clay & Linen is Atrium's visual identity and its **default appearance**. Everything in
+the table below is what every employee sees today, and it is the only appearance that
+exists. On 2026-12-31 the owner accepted, **for design and prototyping only**, a future
+direction in which each person may choose their own appearance (workstream I, section
+11.2; D18). If that is ever built, Clay & Linen stays the default and the choice is
+opt-in and per person; until then this section is unchanged.
 
 | Element | Approved value (`frontend/src/index.css`) |
 |---|---|
@@ -512,7 +528,7 @@ None of these is a requirement. Each needs an explicit owner decision before wor
 | Private meetings and the shared privacy policy | V2_SPEC B.6 | Out of scope (cycle 7). If ever approved, the policy must cover every route before any private booking exists |
 | Booking inspector drawer | V2_SPEC B.6 | Deferred |
 | Extended analytics (cancellation rate, busiest hours, seat utilisation report) | V2_SPEC B.6 | Deferred |
-| Admin Google tools: health view, re-verify, drift audit, bulk retry in the app | V2_SPEC B.5 | Decision required (D9) |
+| Admin Google tools: health view, re-verify, drift audit, bulk retry in the app | V2_SPEC B.5 | Decision required (D9). A calendar state mark and filter in Admin → All bookings exist on the unmerged feature branch only (section 12.5); retry, bulk retry, re-verify and drift audit are not built |
 | `.ics` download | V2_SPEC B.5 | Deferred |
 | Re-syncing event locations after a room rename | V2_SPEC B.10 #13 | Deferred (leave existing events) |
 | Live room kiosk | V2_SPEC B.10 #14 | Deferred (recommended) |
@@ -521,6 +537,7 @@ None of these is a requirement. Each needs an explicit owner decision before wor
 | Single sign-on | `docs/REFERENCE.md` "Adding single sign-on later" | Optional, not planned |
 | Separate static frontend hosting (full cold-start fix) | V2_SPEC B.7 | Deferred |
 | "Now" strip with your next booking | UX P8 | Proposed, not approved |
+| Per-user appearance: theme presets, accent colour, light, dark and system modes | Owner, 2026-12-31 | Future enhancement: accepted for design and prototyping as workstream I (section 11.2); not approved for implementation (D18) |
 | Ranking finder results by historical demand | V2_SPEC B.4 | Deferred |
 
 ### 11.1 Future workstream H: Booking Management — Editing & Rescheduling
@@ -576,6 +593,55 @@ avoids implying a link to any earlier lettering.)
 whether admins may edit others' bookings and how the booker is told; rules for started or
 ended bookings; where change history is stored and who can see it; acceptance criteria and
 tests.
+
+### 11.2 Future workstream I: Personalisation & Appearance
+
+**Status: Future enhancement.** Accepted by the owner on 2026-12-31 **for design and
+prototyping only** (D18). **Not** part of V2, **not** approved for implementation, **no**
+delivery date. It changes none of section 15's criteria. No code, token, setting or
+database change has been made for it. Implementation needs a separate owner approval
+after the design has been reviewed.
+
+**Idea.** Each person can make Atrium feel like their own workspace. Atrium becomes a
+design-led product in which appearance is something the user controls, within limits the
+design sets.
+
+**What the design project explores**
+
+1. Curated theme presets and colour palettes.
+2. A person choosing their own accent colour or palette.
+3. Light, dark and system-following modes.
+4. Supported adjustments such as typography or interface density, where they are useful.
+5. An immediate preview, and a clear reset to the default appearance.
+6. Whether a preference is kept on one device or saved to the account and follows the
+   person across devices. This is an open design question, not a decision. The second
+   option would need a stored preference, and therefore a migration and an API change,
+   each with its own approval. The first keeps a value in the browser; the session
+   design's rule that nothing about a signed-in person is kept in browser storage
+   (section 5.1, sign-in) must be weighed against it in the design, since an appearance choice is
+   not booking data but is still tied to a person.
+
+**Principles the design must keep**
+
+* Personalisation applies to one person. It is never set globally for all employees.
+* Clay & Linen (section 4.4) remains the default and the product's identity. Someone who
+  chooses nothing sees exactly what exists today.
+* The design-token system stays the foundation: a theme is a set of token values, and
+  components keep using semantic token names only.
+* Colour contrast and accessibility are preserved in every preset and for every colour a
+  person may pick. A choice that cannot meet the documented contrast ratios is not offered.
+* Success, warning, danger, booking status, focus and disabled states stay understandable
+  without relying on colour alone, as they are today (section 4.5).
+* Navigation, information hierarchy, keyboard access, screen-reader behaviour and phone
+  usability are not changed by any appearance choice.
+* No arbitrary CSS and no uncontrolled layout customisation.
+* No paid themes, theme marketplace, subscription or external service. Zero additional
+  cost, like every other item.
+
+**Not decided:** the presets themselves; whether a free colour choice is offered or only
+curated palettes; which adjustments beyond colour and mode are worth offering; where the
+preference lives; how a dark mode treats the booking grid and its states; acceptance
+criteria and tests. Each belongs to the design phase.
 
 ## 12. Current verified status (2026-12-14)
 
@@ -635,8 +701,77 @@ read-only QA. None of it is production evidence.
 | Cycle evidence | `docs/*CYCLE*.md` |
 | Room Discovery decisions (cancelled) | `docs/ux/ROOM_DISCOVERY.md` |
 | Proposed future direction (proposal, not approved) | `docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md` (section 18) |
+| Development checkpoint of the unmerged feature branch | Section 12.5 |
 | UX audit reports | `atrium-ux-baseline\` and `atrium-ux-audit\` (held outside the repository by the owner) |
 | Production migration helper and review | `atrium-neon-preflight\production-0012\` (held outside the repository by the owner) |
+
+### 12.5 Development checkpoint (2026-12-31): feature branch, **not production**
+
+Everything in this section is **local development evidence** about a branch that is
+pushed but **not merged and not deployed**. It changes no status in sections 5 to 7 and
+nothing in section 12.2: production still runs the application of `42fc1e7`, and the
+deployed branch is still at `46d429b`.
+
+| Item | Value |
+|---|---|
+| Branch | `feat/atrium-ux-foundations`, based on `21d009e` (the documentation branch of PR #8 at that time) |
+| Latest commit | `43a7e51`, pushed to GitHub on 2026-12-31 |
+| Pull request | None opened. Not merged into `deploy/render-neon-brevo`; not deployed |
+| Migration head | Still `0012`. The branch adds no migration |
+
+**What the branch contains**
+
+| Item | Commit | What it does |
+|---|---|---|
+| U4, request timeouts | `aa089cc` | Separate messages for a timed-out read and a timed-out change; a timed-out read is retried once, a change never |
+| U6, form error focus | `85b85f2` | After a failed submit, focus moves to the first invalid field or to the error message |
+| U3, no "Loading…" on returning to the window | `db06755`, reverted by `c8959f7` | **Reverted and deliberately deferred.** The attempt kept a marker in browser storage, which an older open tab would not write, so a newer tab could go on showing the previous employee's page until the identity check answered. Any future solution must keep identities apart across tabs, including tabs running an older bundle, and must never show cached private information while the identity is uncertain |
+| U7, administrator cancellation feedback | `c16b16b` | Cancelling on an employee's behalf reports the calendar outcome the server returned, instead of assuming the event was removed |
+| U11, administrator dialogs while saving | `c16b16b` | The cancel, room and activation dialogs cannot be closed or resubmitted while a save is in flight |
+| FS-7 stage A, calendar state in Admin | `8435c55` | Admin → All bookings marks a booking whose calendar event is still updating or has failed (not in the calendar, or not removed), and `GET /admin/bookings` accepts `calendar_sync=pending\|failed`, applied before paging |
+| FS-7 stage C1, health accuracy | `49745c1` | A failed sync counts against health only while its booking has not ended |
+| FS-7 stage C2, refused credentials | `43a7e51` | When Google refuses the stored credentials, the booking's row stays pending, no retry attempt is used, it is tried again after the longest delay, and health reports `degraded` until a sync succeeds |
+
+U and FS numbers are those of `docs/FUTURE_SCOPE_AND_IMPROVEMENT_PLAN.md`.
+
+**Validation (Local tests; a developer machine and a throwaway local PostgreSQL 18)**
+
+| Check | Result |
+|---|---|
+| Backend, final full run on `43a7e51` | 1,602 passed, 1 skipped, 0 failed, 0 errors |
+| Backend, an earlier full run on the same code | 1 error. That run took far longer than usual and its output was not kept, so the failing test was neither identified nor diagnosed before the successful re-run. Recorded as an unexplained one-off, not as resolved |
+| Backend, focused calendar tests for C2 | 181 passed |
+| Frontend | 480 passed across 23 files, run at stage A. The frontend tree did not change afterwards |
+| Ruff check and format | Clean on the final code |
+| `git diff --check` | Clean |
+| TypeScript build and ESLint | Passed at the stage A frontend validation; not re-run after the backend-only C2 change |
+| GitHub Actions | **No run exists for the feature branch**: CI runs only for the deployed branch and pull requests into it. The earlier documentation run of PR #8 passed |
+| Real browser, phone and screen reader | **Not tested.** Frontend evidence is jsdom only |
+
+**FS-7: what remains**
+
+* **Stage B, administrator retry: not implemented.** No retry endpoint, no migration
+  `0013`, no new audit action and no bulk retry. The audit table's constraints allow only
+  the existing actions, so an audited retry needs a migration, and with it a decided
+  migration path. It still needs D9.
+* **Stage D, worker efficiency: not implemented.** The worker's polling is unchanged.
+* The proposed shortening of the wait a request spends on its own Google attempt is
+  **not implemented**.
+
+**Known limits of C2.** It does not solve every Google sign-in problem; the seven-day
+token (D7, D17) is unchanged.
+
+* The "credentials refused" signal is kept in the process's memory.
+* After a restart it is unknown until a later attempt meets the refusal, which for rows
+  already waiting can take about 30 minutes.
+* More than one process would each hold its own signal. The deployment runs one.
+* A sync that succeeds with a still-cached access token does not prove that the refresh
+  token is healthy.
+* A refusal met only during the background check that an event is still present does not
+  set the signal.
+* A `401` from the Calendar API itself, after a fresh token, remains an ordinary failure
+  that uses attempts.
+* During a long outage rows stay pending, including for bookings that have since ended.
 
 ## 13. Outstanding decisions
 
@@ -650,7 +785,7 @@ read-only QA. None of it is production evidence.
 | D6 | Password reset procedure (self-service email, admin-initiated, or owner-run script) | A reviewed owner-run procedure first (DEPLOYMENT §12) | Accounts that lose their password |
 | D7 | Google OAuth app type: Internal Workspace app, or External "In production" | Avoid "Testing" (7-day tokens). **Interim, 2026-12-14:** sync runs with an External app in Testing; access is renewed about every seven days (operational risk, section 7.2). Personal mode is not being pursued now | A permanent arrangement (D17) |
 | D8 | Backfill: create events for future confirmed bookings made while sync was off | Bounded, admin-run, future bookings only (V2_SPEC B.10 #12). Sync went live 2026-12-14 without one; none implemented or performed | Relying on the calendar for bookings made before 2026-12-14 |
-| D9 | Admin-facing sync tools (health detail, bulk retry, re-verify) and a production path for the operator scripts | None approved | Operating sync in production |
+| D9 | Admin-facing sync tools (health detail, bulk retry, re-verify) and a production path for the operator scripts | None approved. **2026-12-31:** the foundations exist on the unmerged feature branch (section 12.5): a calendar state mark and filter for administrators, and more truthful health. An audited administrator retry, bulk retry and re-verify are **not built** and still need this decision, together with a migration for the new audit action | Operating sync in production; any administrator retry |
 | D10 | Separate database roles to protect the audit trail (S9) | Proposed | Claiming the audit trail is tamper-resistant |
 | D11 | Find a Room Phase 2 (backend finder) | **Moot:** Find a Room cancelled 2026-12-13 (section 4.3) | — |
 | D12 | Move `docker-compose.yml` to PostgreSQL 18 | V2_SPEC B.10 #9 decided 18 for local and CI | Local parity work |
@@ -659,6 +794,7 @@ read-only QA. None of it is production evidence.
 | D15 | Enable registration in production (`REGISTRATION_ENABLED=true`), or leave it off by a recorded decision (section 15.2 #4) | **Decided 2026-12-13:** production delivery verified in a controlled window, then **off by default** until the owner decides the employee onboarding policy. **2026-12-14:** observed enabled; left on temporarily by the owner's decision until the supervisor has evaluated Atrium. The onboarding policy itself remains open | Opening registration to employees |
 | D16 | Move hosting from Render Free to Northflank | Investigated 2026-12-13: Sandbox plan always on, needs a payment card, and the provider says it is not for production; not approved | Any hosting change |
 | D17 | Permanent ownership of the Google Cloud project, OAuth client and shared calendar: company account, and Internal or In production publishing | Awaits the supervisor's evaluation | Ending the seven-day reconnection |
+| D18 | User-controlled appearance personalisation (workstream I, section 11.2): approve it for implementation after its design has been reviewed. **Already decided 2026-12-31:** accepted for design and prototyping only; implementation is not approved; no delivery date; Clay & Linen stays the default; per person, never global | Design and prototype first, on the existing design tokens, with the accessibility principles of section 11.2 | Any implementation work on workstream I |
 
 ## 14. Ordered completion roadmap
 
@@ -757,7 +893,9 @@ public route can create an admin.
 Only on explicit approval of an item from section 11, each with its own design, decision
 record and phase. Workstream H (section 11.1) may run its design phase when the owner
 chooses; its implementation enters this phase only after D3. It has no delivery date and
-does not affect phases 0–6 or section 15.
+does not affect phases 0–6 or section 15. Workstream I (section 11.2) is the same: its
+design and prototyping may run when the owner chooses, its implementation only after D18,
+with no delivery date.
 
 ## 15. Final acceptance criteria
 
@@ -886,8 +1024,10 @@ the owner has not yet restated. Each is added only when the owner supplies it.
 evidence-based assessment of the product, its interface and its architecture, written on
 2026-12-31 from the code at `46d429b` and public sources. It is a **proposal awaiting
 approval**. It decides nothing, changes no status in this document and schedules no
-work. Its proposals are numbered FS-1 to FS-12 so that they cannot be confused with the
-decisions in section 13. Nothing in production was checked for it.
+work. Its proposals are numbered FS-1 to FS-13 so that they cannot be confused with the
+decisions in section 13. Nothing in production was checked for it. FS-13 was added later
+the same day for workstream I (section 11.2), and the document gained a progress note
+for the feature branch of section 12.5.
 
 Its direction in one sentence: before Atrium gains any capability, make it run without
 its developer.
@@ -898,6 +1038,7 @@ its developer.
 | Immediate, engineering | FS-4 free repository checks (Dependabot, code and secret scanning, Ruff and an image build in CI); FS-5 a batch of small UX corrections | Owner approval only |
 | Next development phase | FS-6 account lifecycle (password reset and change, administrator deactivate and reactivate); FS-7 calendar sync an administrator can see and recover; FS-8 changing a booking, narrow first scope (workstream H); FS-9 booking rules confirmed and shown in the form; FS-10 a repeatable migration path after 0012; FS-11 a few real-browser checks | D4, D6; D9; D3; D5 |
 | Longer term, only on evidence from use | FS-12 recurring bookings | A new decision: currently Out of scope (section 11) |
+| Longer term, design first | FS-13 personalised appearance (workstream I): design and prototyping only | D18 |
 
 It recommends **against** reviving Find a Room (section 4.3 stands), check-in and
 no-show release, reminders, two-way calendar sync, further dashboards, approval

@@ -458,8 +458,13 @@ is handled.
 - A failed attempt is retried after 30 seconds, then 1, 2, 5, 10, 15 and 30 minutes
   (each varied by 10%), up to 8 attempts: about an hour in all. Then the row is `failed`.
 - An error that retrying cannot fix (most `4xx` answers) fails at once. Network errors,
-  timeouts, `5xx`, rate limits and an expired or revoked refresh token are retried,
-  because someone may fix them.
+  timeouts, `5xx` and rate limits are retried, because someone may fix them.
+- An expired or revoked refresh token (the token endpoint answers `invalid_grant`,
+  `invalid_client` or `unauthorized_client`) is not the booking's failure: the row
+  stays `pending`, no attempt is counted, and it is tried again about every 30 minutes
+  until the account is reconnected. The health check says `degraded` meanwhile. That
+  signal is kept in the process, so it is unknown again after a restart until the next
+  attempt.
 - A `failed` row stays failed until the booking's owner retries it
   (`POST /bookings/{id}/calendar-sync`) or an operator requeues it with
   `scripts/calendar_sync_retry.py`.
