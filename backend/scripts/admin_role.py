@@ -22,7 +22,8 @@ What it does
 Which database: as scripts/calendar_sync_retry.py, the app's own DATABASE_URL, only
 postgresql+asyncpg on this machine (loopback), never port 5432. Neon is refused: on
 production, the owner runs the reviewed SQL in DEPLOYMENT.md ("Office Administrators")
-instead. The Alembic revision must be 0012 (the role column and audit table).
+instead. The Alembic revision must be 0012 or 0013 (the role column and audit table; 0013 adds the
+meeting workspace tables and changes neither).
 
 Output: the account's id, name and the change. Never the URL or credentials.
 Exit status: 0 done (or dry run with a change to make), 1 nothing to change, 2 refused,
@@ -57,7 +58,8 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine  # noqa: E402
 from sqlalchemy.pool import NullPool  # noqa: E402
 
-KNOWN_REVISIONS = ("0012",)
+# 0013 (meeting workspaces) adds two tables and leaves employees and admin_audit as they were.
+KNOWN_REVISIONS = ("0012", "0013")
 REASON_MIN, REASON_MAX = 3, 300
 TOOL = "scripts/admin_role.py"
 

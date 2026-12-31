@@ -131,7 +131,9 @@ async def test_the_documented_procedure_works_exactly_as_written(
 
     # P1: the read-only context.
     revision, by_role, audit_rows = [(await run(engine, s))[0] for s in sql.context]
-    assert revision == [("0012",)]
+    # The test database is at the newest migration. DEPLOYMENT.md says 0012 because that
+    # is where production is; 0013 changes nothing this procedure reads or writes.
+    assert revision == [("0013",)]
     assert by_role == [("employee", 2)]
     assert audit_rows == [(0,)]
 

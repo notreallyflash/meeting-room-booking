@@ -30,7 +30,7 @@ Which database
   connecting. Running it against production is a separate, owner-approved step that
   this version does not offer.
 * Once connected: the Alembic revision must be one whose calendar_sync table this
-  script knows (0009 to 0012).
+  script knows (0009 to 0013).
 
 Output: counts and booking ids only (UUIDs). Never titles, names, emails, error text,
 the URL or any part of it, credentials or tokens.
@@ -63,7 +63,8 @@ DEFAULT_LIMIT = 50
 MAX_ROWS = 500
 CONNECT_TIMEOUT_SECONDS = 10
 # Revisions whose calendar_sync table this script was written against.
-KNOWN_REVISIONS = ("0009", "0010", "0011", "0012")
+# 0013 (meeting workspaces) adds two tables and leaves calendar_sync as it was.
+KNOWN_REVISIONS = ("0009", "0010", "0011", "0012", "0013")
 # Never this port, whatever the database: another system's database lives there.
 FORBIDDEN_PORT = 5432
 
