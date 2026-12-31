@@ -717,13 +717,20 @@ HEARTBEAT_STALE_SECONDS = 120
 # Work due this long ago and still not done means the worker is not keeping up.
 OLDEST_DUE_LIMIT_SECONDS = 15 * 60
 
+# failed: only for bookings that have not ended. A failure is something to act on while
+# its booking is still to come or under way; once the booking has ended there is nothing
+# left to put right, and counting it for ever would keep the health check "degraded" so
+# that it could never show a new failure. Every sync row has its booking (booking_id is the
+# primary key and a RESTRICT foreign key), so the join drops nothing, and pending is
+# counted as before.
 _BACKLOG = text(
     """
-    SELECT count(*) FILTER (WHERE state = 'pending') AS pending,
-           count(*) FILTER (WHERE state = 'failed') AS failed,
-           coalesce(extract(epoch FROM now() - min(next_attempt_at)
-               FILTER (WHERE state = 'pending' AND next_attempt_at <= now())), 0) AS oldest_due
-      FROM calendar_sync
+    SELECT count(*) FILTER (WHERE c.state = 'pending') AS pending,
+           count(*) FILTER (WHERE c.state = 'failed' AND b.end_at > now()) AS failed,
+           coalesce(extract(epoch FROM now() - min(c.next_attempt_at)
+               FILTER (WHERE c.state = 'pending' AND c.next_attempt_at <= now())), 0) AS oldest_due
+      FROM calendar_sync AS c
+      JOIN bookings AS b ON b.id = c.booking_id
     """
 )
 
@@ -731,7 +738,7 @@ _BACKLOG = text(
 @dataclass
 class Backlog:
     pending: int
-    failed: int
+    failed: int  # failed for good, for bookings that have not ended
     oldest_due_seconds: float  # how long the oldest due, unfinished work has waited
 
 
@@ -799,7 +806,8 @@ def status(enabled: bool) -> Literal["off", "ok", "degraded"]:
     """One coarse word for the public health check: off, ok or degraded.
 
     degraded: the worker is not running or has stalled, its last round or count failed,
-    some sync has failed for good, or due work has waited over OLDEST_DUE_LIMIT_SECONDS.
+    the sync of a booking that has not ended has failed for good, or due work has waited
+    over OLDEST_DUE_LIMIT_SECONDS.
     """
     if not enabled:
         return "off"

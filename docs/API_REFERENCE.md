@@ -228,8 +228,8 @@ Whether PostgreSQL can be reached, and one word on Google Calendar sync.
 The status code is `200` even when the database is unavailable: read the body. The
 `calendar_sync` word comes from what the background worker last measured in the answering
 process; the request itself does no sync work. `"degraded"` means the worker is not
-running or has stalled, its last round or count failed, some booking's sync has failed
-for good, or due work has waited more than 15 minutes. Nothing more is exposed here: no
+running or has stalled, its last round or count failed, the sync of a booking that has
+not ended yet has failed for good, or due work has waited more than 15 minutes. Nothing more is exposed here: no
 counts, ids or error text.
 
 ## Authentication and sessions

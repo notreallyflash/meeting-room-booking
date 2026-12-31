@@ -48,11 +48,19 @@ async def layla(make_employee: EmployeeFactory) -> Employee:
 def sync_row(layla: Employee, make_booking: BookingFactory, engine: AsyncEngine):  # noqa: ANN201
     count = 0
 
-    async def make(state: str, *, due_minutes_ago: int = 0) -> uuid.UUID:
+    async def make(state: str, *, due_minutes_ago: int = 0, ended: bool = False) -> uuid.UUID:
         nonlocal count
         count += 1
         booking = await make_booking(layla, at(9, day=count), at(10, day=count), title=TITLE)
         async with engine.begin() as conn:
+            if ended:  # an hour long, over at least an hour ago (each in its own slot)
+                await conn.execute(
+                    text(
+                        "UPDATE bookings SET start_at = now() - make_interval(hours => :h + 1),"
+                        " end_at = now() - make_interval(hours => :h) WHERE id = :id"
+                    ),
+                    {"id": booking.id, "h": 2 * count},
+                )
             await conn.execute(
                 text(
                     "INSERT INTO calendar_sync (booking_id, desired, state, next_attempt_at,"
@@ -189,6 +197,85 @@ async def test_measure_counts_pending_failed_and_the_oldest_due_work(
     assert (backlog.pending, backlog.failed) == (2, 1)
     assert 20 * 60 - 5 <= backlog.oldest_due_seconds <= 20 * 60 + 60
     assert status(True) == "degraded"  # not running here, and one failed
+
+
+async def test_a_failure_of_an_ended_booking_no_longer_degrades_health(
+    sessions: async_sessionmaker[AsyncSession], sync_row, fresh_monitor: Monitor
+) -> None:  # noqa: ANN001
+    healthy(fresh_monitor)
+    await sync_row("failed", ended=True)
+    await sync_row("synced")
+
+    await measure(sessions, force=True)
+
+    assert fresh_monitor.backlog == Backlog(pending=0, failed=0, oldest_due_seconds=0)
+    assert status(True) == "ok"
+
+
+async def test_a_failure_of_a_booking_that_has_not_ended_still_degrades_health(
+    sessions: async_sessionmaker[AsyncSession],
+    sync_row,
+    fresh_monitor: Monitor,
+    engine: AsyncEngine,
+) -> None:  # noqa: ANN001
+    healthy(fresh_monitor)
+    await sync_row("failed", ended=True)
+    upcoming = await sync_row("failed")
+
+    await measure(sessions, force=True)
+    assert fresh_monitor.backlog is not None
+    assert fresh_monitor.backlog.failed == 1
+    assert status(True) == "degraded"
+
+    # A booking under way has not ended either: its failure still counts.
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE bookings SET start_at = now() - interval '10 minutes',"
+                " end_at = now() + interval '10 minutes' WHERE id = :id"
+            ),
+            {"id": upcoming},
+        )
+    await measure(sessions, force=True)
+    assert fresh_monitor.backlog.failed == 1
+    assert status(True) == "degraded"
+
+    # And once it is over, health recovers by itself at the next count.
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE bookings SET start_at = now() - interval '30 minutes',"
+                " end_at = now() - interval '1 second' WHERE id = :id"
+            ),
+            {"id": upcoming},
+        )
+    await measure(sessions, force=True)
+    assert fresh_monitor.backlog.failed == 0
+    assert status(True) == "ok"
+
+
+async def test_ended_bookings_change_only_the_failed_count(
+    sessions: async_sessionmaker[AsyncSession], sync_row, fresh_monitor: Monitor
+) -> None:  # noqa: ANN001
+    # Pending work is counted, and its waiting measured, whether or not the booking has
+    # ended: an event still to be removed or created is still work the worker owes.
+    await sync_row("pending", due_minutes_ago=20, ended=True)
+    await sync_row("pending", due_minutes_ago=5)
+    await sync_row("pending", due_minutes_ago=-5, ended=True)
+    await sync_row("failed", ended=True)
+    await sync_row("failed", ended=True)
+    await sync_row("failed")
+    await sync_row("failed")
+    await sync_row("failed")
+    await sync_row("synced", ended=True)
+    await sync_row("synced")
+
+    await measure(sessions, force=True)
+
+    backlog = fresh_monitor.backlog
+    assert backlog is not None
+    assert (backlog.pending, backlog.failed) == (3, 3)
+    assert 20 * 60 - 5 <= backlog.oldest_due_seconds <= 20 * 60 + 60
 
 
 async def test_measure_runs_at_most_once_a_minute(
