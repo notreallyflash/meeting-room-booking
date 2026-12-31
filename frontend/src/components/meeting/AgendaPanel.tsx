@@ -63,14 +63,17 @@ export function AgendaPanel({
         <ul className="divide-y divide-line">
           {items.map((item, index) => (
             <li key={item.id} className="flex items-start gap-2 py-1.5">
-              <input
-                type="checkbox"
-                checked={item.state === 'done'}
-                disabled={!editable || list.changing === item.id}
-                onChange={(event) => list.change({ id: item.id, state: event.target.checked ? 'done' : 'open' })}
-                aria-label={`Discussed: ${item.text}`}
-                className="mt-2.5 size-5 shrink-0 accent-accent sm:mt-2 sm:size-4"
-              />
+              {/* The label's padding is part of the tap target: 44px on a phone. */}
+              <label className="-m-3 shrink-0 p-3 sm:-m-2 sm:p-2">
+                <input
+                  type="checkbox"
+                  checked={item.state === 'done'}
+                  disabled={!editable || list.changing === item.id}
+                  onChange={(event) => list.change({ id: item.id, state: event.target.checked ? 'done' : 'open' })}
+                  aria-label={`Discussed: ${item.text}`}
+                  className="mt-2.5 block size-5 accent-accent sm:mt-2 sm:size-4"
+                />
+              </label>
               <EditableText
                 text={item.text}
                 label="Agenda topic"

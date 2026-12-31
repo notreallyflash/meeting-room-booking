@@ -136,8 +136,10 @@ export function AssigneePicker({
         }}
         className={INPUT}
       />
+      {/* The list sits in the flow of the page, not floating over it: a floating list was
+          cut off by the panel edge and hid the button below. */}
       {open && (
-        <div className="absolute inset-x-0 top-full z-20 mt-1 rounded-lg border border-line bg-surface p-1 shadow-lg">
+        <div className="mt-1 rounded-lg border border-line bg-surface p-1 shadow-sm">
           <ul id={`${id}-list`} role="listbox" aria-label="People">
             {options.map((option, index) => (
               <li

@@ -105,14 +105,16 @@ function ActionRow({
 
   return (
     <li className="flex items-start gap-2 py-2">
-      <input
-        type="checkbox"
-        checked={item.state === 'done'}
-        disabled={item.state === 'dropped' || busy}
-        onChange={(event) => list.change({ id: item.id, state: event.target.checked ? 'done' : 'open' })}
-        aria-label={`Done: ${item.text}`}
-        className="mt-1 size-5 shrink-0 accent-accent sm:mt-0.5 sm:size-4"
-      />
+      <label className="-m-3 shrink-0 p-3 sm:-m-2 sm:p-2">
+        <input
+          type="checkbox"
+          checked={item.state === 'done'}
+          disabled={item.state === 'dropped' || busy}
+          onChange={(event) => list.change({ id: item.id, state: event.target.checked ? 'done' : 'open' })}
+          aria-label={`Done: ${item.text}`}
+          className="mt-1 block size-5 accent-accent sm:mt-0.5 sm:size-4"
+        />
+      </label>
       <span className="min-w-0 flex-1">
         <span className={`block break-words ${item.state === 'open' ? 'text-ink' : 'text-muted line-through'}`}>
           {item.text}

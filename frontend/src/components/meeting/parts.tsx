@@ -79,7 +79,7 @@ export function EditableText({
   focusRef?: (element: HTMLButtonElement | null) => void
 }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const style = `min-w-0 flex-1 py-1.5 text-left break-words ${struck ? 'text-muted line-through' : 'text-ink'}`
+  const style = `min-w-0 flex-1 py-2.5 text-left break-words sm:py-1.5 ${struck ? 'text-muted line-through' : 'text-ink'}`
   if (readOnly) return <span className={style}>{text}</span>
   if (draft === null) {
     return (
@@ -89,7 +89,7 @@ export function EditableText({
         aria-label={`Edit: ${text}`}
         onClick={() => setDraft(text)}
         onKeyDown={onKeyDown}
-        className={`${style} -mx-1 rounded px-1 hover:bg-surface-sunken`}
+        className={`${style} -mx-1 min-h-11 rounded px-1 hover:bg-surface-sunken sm:min-h-0`}
       >
         {text}
       </button>

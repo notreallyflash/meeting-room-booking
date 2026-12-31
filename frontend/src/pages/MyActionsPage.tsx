@@ -55,15 +55,17 @@ function AssignedToMe({ actions }: { actions: AssignedAction[] }) {
             struck={action.state !== 'open'}
             text={action.text}
             lead={
-              <input
-                type="checkbox"
-                checked={action.state === 'done'}
-                // "Won't do" was the organiser's call; it is not the assignee's to undo.
-                disabled={action.state === 'dropped' || (setStatus.isPending && setStatus.variables?.id === action.id)}
-                onChange={(event) => setStatus.mutate({ id: action.id, state: event.target.checked ? 'done' : 'open' })}
-                aria-label={`Done: ${action.text}`}
-                className="mt-0.5 size-5 shrink-0 accent-accent"
-              />
+              <label className="-m-3 shrink-0 p-3 sm:-m-2 sm:p-2">
+                <input
+                  type="checkbox"
+                  checked={action.state === 'done'}
+                  // "Won't do" was the organiser's call; it is not the assignee's to undo.
+                  disabled={action.state === 'dropped' || (setStatus.isPending && setStatus.variables?.id === action.id)}
+                  onChange={(event) => setStatus.mutate({ id: action.id, state: event.target.checked ? 'done' : 'open' })}
+                  aria-label={`Done: ${action.text}`}
+                  className="mt-0.5 block size-5 accent-accent"
+                />
+              </label>
             }
             meta={
               <>

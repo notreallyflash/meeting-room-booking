@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { formatTime } from '../../lib/time'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BOOKINGS_KEY } from '../../api/bookings'
 import { ApiError, apiRequest, errorMessage } from '../../api/client'
@@ -89,7 +90,7 @@ export function useNotesAutosave(bookingId: string, workspace: Workspace) {
           return 'more'
         }
         setStatus('saved')
-        if (announce || wasFailing) setAnnouncement(`Notes saved at ${new Date().toLocaleTimeString()}`)
+        if (announce || wasFailing) setAnnouncement(`Notes saved at ${formatTime(new Date().toISOString())}`)
         return 'saved'
       }
 
