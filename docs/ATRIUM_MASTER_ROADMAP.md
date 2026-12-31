@@ -9,8 +9,8 @@ going live, and for the README restructure (technical detail moved to
 document index in section 12.4, and rules 15 and 18 in section 16), and personal and production-specific identifiers were
 replaced with neutral wording; no production status was re-checked then. Procedures and
 detailed evidence stay in the records listed in section 12.4. On 2026-12-31 section 18
-and one row in section 12.4 were added to link a proposal document; no status, decision
-or verified fact was changed then.
+and one row in section 12.4 were added to link a proposal document, and section 18 was
+refined the same day; no status, decision or verified fact was changed then.
 
 **Keeping it true:** update it in the same change as any work that alters a status, a
 decision or a verified fact. Never raise a status beyond the evidence its label requires.
@@ -894,15 +894,18 @@ its developer.
 
 | Group | Proposals | Decisions in section 13 they wait on |
 |---|---|---|
-| Immediate, no application code | FS-1 a permanent Google sign-in; FS-2 a backup and one rehearsed restore; FS-3 verify the client-address and registration settings | D7, D17; D15; a backup procedure (new, not yet numbered) |
+| Immediate, no application code | **First: FS-3**, owner verification of two production settings (the registration email-domain list and the client-address setting used by sign-in throttling). Both are **unverified**; if wrong, registration could be open to anyone or sign-in could be blocked for everyone. Then FS-1 a permanent Google sign-in, which is a choice of user type and publishing status and is not the same as Google verifying the app; and FS-2 a recovery point and one rehearsed restore | D15; D7, D17; a backup procedure and where a copy may be kept (new, not yet numbered) |
 | Immediate, engineering | FS-4 free repository checks (Dependabot, code and secret scanning, Ruff and an image build in CI); FS-5 a batch of small UX corrections | Owner approval only |
 | Next development phase | FS-6 account lifecycle (password reset and change, administrator deactivate and reactivate); FS-7 calendar sync an administrator can see and recover; FS-8 changing a booking, narrow first scope (workstream H); FS-9 booking rules confirmed and shown in the form; FS-10 a repeatable migration path after 0012; FS-11 a few real-browser checks | D4, D6; D9; D3; D5 |
 | Longer term, only on evidence from use | FS-12 recurring bookings | A new decision: currently Out of scope (section 11) |
 
 It recommends **against** reviving Find a Room (section 4.3 stands), check-in and
 no-show release, reminders, two-way calendar sync, further dashboards, approval
-workflows and quotas, keep-alive pinging, and any paid service. Every proposal is
-designed for zero additional cost.
+workflows and quotas, keep-alive pinging, and any paid service. Zero additional cost
+is a requirement of every proposal. Six of them (FS-1, FS-2, FS-4, FS-6, FS-8 and FS-11)
+are free only on a condition that is not yet confirmed, such as secure
+organisation-controlled storage already existing or the repository staying public; the
+proposal document lists each condition and what happens if it fails.
 
 Adopting any proposal needs the owner's decision, recorded in sections 13 and 14 in the
 usual way. Until then sections 11, 13 and 14 are unchanged and remain the authority.
