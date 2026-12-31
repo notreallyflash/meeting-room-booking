@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AVAILABILITY_KEY } from './availability'
-import { apiRequest, retryWhileStarting, STARTUP_RETRY_DELAY_MS } from './client'
+import { apiRequest, retryRead, retryReadDelay } from './client'
 import { BOOKINGS_KEY } from './bookings'
 import { ROOMS_KEY } from './rooms'
 import type {
@@ -22,7 +22,7 @@ import type {
  */
 export const ADMIN_KEY = 'admin'
 
-const QUERY_DEFAULTS = { retry: retryWhileStarting, retryDelay: STARTUP_RETRY_DELAY_MS }
+const QUERY_DEFAULTS = { retry: retryRead, retryDelay: retryReadDelay }
 
 function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams()

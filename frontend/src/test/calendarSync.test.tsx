@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import { CALENDAR_PENDING_REFRESH_MS, pendingRefreshInterval } from '../api/bookings'
-import { ApiError, apiRequest, REQUEST_TIMEOUT_MS, TIMEOUT_MESSAGE } from '../api/client'
+import { ApiError, apiRequest, REQUEST_TIMEOUT_MS, WRITE_TIMEOUT_MESSAGE } from '../api/client'
 import type { Booking, CalendarSyncStatus } from '../api/types'
 import { calendarSyncLabel, calendarSyncNote, calendarSyncTone } from '../lib/calendarSync'
 import { at, createFakeApi, TODAY } from './fakeApi'
@@ -188,7 +188,8 @@ test('every request carries a timeout, and a timed-out one says the change may b
   expect(timeout).toHaveBeenCalledWith(REQUEST_TIMEOUT_MS)
   expect(failure).toBeInstanceOf(ApiError)
   expect((failure as ApiError).kind).toBe('network')
-  expect((failure as ApiError).message).toBe(TIMEOUT_MESSAGE)
+  expect((failure as ApiError).message).toBe(WRITE_TIMEOUT_MESSAGE)
+  expect((failure as ApiError).timedOut).toBe(true)
   timeout.mockRestore()
 })
 

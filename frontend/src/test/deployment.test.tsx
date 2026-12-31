@@ -4,7 +4,7 @@
  */
 import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { ApiError, apiRequest, retryWhileStarting, STARTING_MESSAGE, STARTUP_RETRIES } from '../api/client'
+import { ApiError, apiRequest, retryRead, STARTING_MESSAGE, STARTUP_RETRIES } from '../api/client'
 import { SLOW_NOTICE, SLOW_NOTICE_MS, useSlowNotice } from '../lib/useSlowNotice'
 import { at, createFakeApi, TODAY } from './fakeApi'
 import { renderApp } from './renderApp'
@@ -56,12 +56,12 @@ test('the schedule also waits out a server that is starting', async () => {
 }, 15_000)
 
 test('a server that stays unavailable ends in a clear message with a retry', async () => {
-  expect(retryWhileStarting(STARTUP_RETRIES - 1, new ApiError(502, 'network', STARTING_MESSAGE))).toBe(true)
-  expect(retryWhileStarting(STARTUP_RETRIES, new ApiError(502, 'network', STARTING_MESSAGE))).toBe(false)
+  expect(retryRead(STARTUP_RETRIES - 1, new ApiError(502, 'network', STARTING_MESSAGE))).toBe(true)
+  expect(retryRead(STARTUP_RETRIES, new ApiError(502, 'network', STARTING_MESSAGE))).toBe(false)
 })
 
 test('only "still starting" answers are retried: offline and real API errors show at once', () => {
-  expect(retryWhileStarting(0, new ApiError(0, 'network', 'offline'))).toBe(false)
+  expect(retryRead(0, new ApiError(0, 'network', 'offline'))).toBe(false)
   for (const [status, kind] of [
     [401, 'unauthorized'],
     [404, 'not_found'],
@@ -69,9 +69,9 @@ test('only "still starting" answers are retried: offline and real API errors sho
     [422, 'invalid'],
     [500, 'server'],
   ] as const) {
-    expect(retryWhileStarting(0, new ApiError(status, kind, 'x'))).toBe(false)
+    expect(retryRead(0, new ApiError(status, kind, 'x'))).toBe(false)
   }
-  expect(retryWhileStarting(0, new Error('other'))).toBe(false)
+  expect(retryRead(0, new Error('other'))).toBe(false)
 })
 
 test('a non-JSON success (for example a holding page) is never taken for data', async () => {

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { apiRequest, retryWhileStarting, STARTUP_RETRY_DELAY_MS } from './client'
+import { apiRequest, retryRead, retryReadDelay } from './client'
 import type { Room } from './types'
 
 export const ROOMS_KEY = ['rooms'] as const
@@ -14,8 +14,8 @@ export function useRooms() {
     queryKey: ROOMS_KEY,
     queryFn: () => apiRequest<Room[]>('/rooms'),
     staleTime: 5 * 60_000,
-    // A server waking from sleep is retried for a while; every other error is shown at once.
-    retry: retryWhileStarting,
-    retryDelay: STARTUP_RETRY_DELAY_MS,
+    // A server waking from sleep is retried for a while, a timeout once; other errors show at once.
+    retry: retryRead,
+    retryDelay: retryReadDelay,
   })
 }

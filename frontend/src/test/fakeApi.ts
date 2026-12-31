@@ -96,7 +96,8 @@ interface Call {
   credentials: RequestCredentials | undefined
 }
 
-type Failure = { status: number; detail?: string; headers?: Record<string, string> } | 'network'
+/** 'network': no server reached. 'timeout': no answer within the client's time limit. */
+type Failure = { status: number; detail?: string; headers?: Record<string, string> } | 'network' | 'timeout'
 
 /** Kuwait wall-clock time on a day, as the API writes it. */
 export function at(day: string, time: string): string {
@@ -625,6 +626,7 @@ export function createFakeApi(options: { loggedIn?: boolean } = {}) {
     if (planned) {
       if (planned.once) failures.delete(key)
       if (planned.failure === 'network') throw new TypeError('Failed to fetch')
+      if (planned.failure === 'timeout') throw new DOMException('The operation timed out.', 'TimeoutError')
       return json(planned.failure.status, { detail: planned.failure.detail ?? 'Error' }, planned.failure.headers)
     }
     return route(method, path, url.searchParams, body)

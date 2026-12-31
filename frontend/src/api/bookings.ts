@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AVAILABILITY_KEY } from './availability'
-import { ApiError, apiRequest } from './client'
+import { ApiError, apiRequest, retryRead, retryReadDelay } from './client'
 import { ROOMS_KEY } from './rooms'
 import type { Booking, BookingCreate, BookingScope } from './types'
 
@@ -10,7 +10,9 @@ export function useMyBookings(scope: BookingScope) {
   return useQuery({
     queryKey: [BOOKINGS_KEY, 'mine', scope],
     queryFn: () => apiRequest<Booking[]>(`/bookings/mine?scope=${scope}`),
-    retry: false,
+    // A server waking from sleep is retried for a while, a timeout once; other errors show at once.
+    retry: retryRead,
+    retryDelay: retryReadDelay,
     // The server retries by itself; keep "Google Calendar updating" markers current.
     refetchInterval: (query) => pendingRefreshInterval(query.state.data),
   })
@@ -31,7 +33,9 @@ export function useBooking(id: string, enabled: boolean) {
     queryKey: [BOOKINGS_KEY, 'detail', id],
     queryFn: () => apiRequest<Booking>(`/bookings/${id}`),
     enabled,
-    retry: false,
+    // A server waking from sleep is retried for a while, a timeout once; other errors show at once.
+    retry: retryRead,
+    retryDelay: retryReadDelay,
     // The server retries by itself; keep the open dialog's status current meanwhile.
     refetchInterval: (query) => pendingRefreshInterval(query.state.data),
   })

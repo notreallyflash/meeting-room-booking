@@ -16,13 +16,22 @@ export class ApiError extends Error {
   readonly kind: ApiErrorKind
   /** Seconds from the server's Retry-After header (429 and 503), or null without one. */
   readonly retryAfterSeconds: number | null
+  /** No answer arrived within REQUEST_TIMEOUT_MS. Whether the server acted on the request is unknown. */
+  readonly timedOut: boolean
 
-  constructor(status: number, kind: ApiErrorKind, message: string, retryAfterSeconds: number | null = null) {
+  constructor(
+    status: number,
+    kind: ApiErrorKind,
+    message: string,
+    retryAfterSeconds: number | null = null,
+    timedOut = false,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.kind = kind
     this.retryAfterSeconds = retryAfterSeconds
+    this.timedOut = timedOut
   }
 }
 
@@ -38,8 +47,16 @@ const NETWORK_MESSAGE = 'Could not reach the server. Check your connection and t
  * worst case (it waits at most about 10 seconds for Google Calendar before answering).
  */
 export const REQUEST_TIMEOUT_MS = 30_000
-/** A change may have been saved even though no answer arrived, so the message says so. */
-export const TIMEOUT_MESSAGE =
+/**
+ * A timed-out request that changes nothing (loading a schedule, signing in): asking again
+ * is safe. Queries have already asked twice by the time this is shown (see retryRead).
+ */
+export const READ_TIMEOUT_MESSAGE = 'The server took too long to answer. Please try again.'
+/**
+ * A timed-out change (booking, cancelling, saving a room). It may have been saved even
+ * though no answer arrived, so the message says so, and it is never sent again automatically.
+ */
+export const WRITE_TIMEOUT_MESSAGE =
   'The server took too long to answer. Your change may still have been saved: check before trying again.'
 /**
  * A gateway answered instead of the API (502-504), or a success came back without
@@ -85,10 +102,15 @@ interface RequestOptions {
   body?: unknown
   /** Set for calls where 401 is an expected answer (login, the session check). */
   skipUnauthorizedHandler?: boolean
+  /**
+   * Set for a POST that saves nothing a second attempt could duplicate (signing in), so
+   * a timeout is worded as for a read. Every GET is treated this way already.
+   */
+  safeToRepeat?: boolean
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, skipUnauthorizedHandler = false } = options
+  const { method = 'GET', body, skipUnauthorizedHandler = false, safeToRepeat = method === 'GET' } = options
 
   let response: Response
   try {
@@ -105,7 +127,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   } catch (error) {
     // No response at all: offline, server down, DNS, or too slow. Not a reason to log anyone out.
     const timedOut = error instanceof DOMException && error.name === 'TimeoutError'
-    throw new ApiError(0, 'network', timedOut ? TIMEOUT_MESSAGE : NETWORK_MESSAGE)
+    if (!timedOut) throw new ApiError(0, 'network', NETWORK_MESSAGE)
+    throw new ApiError(0, 'network', safeToRepeat ? READ_TIMEOUT_MESSAGE : WRITE_TIMEOUT_MESSAGE, null, true)
   }
 
   if (response.status === 204) return undefined as T
@@ -142,20 +165,30 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 /** Automatic retries for a server that is still starting (never for other errors). */
 export const STARTUP_RETRIES = 4
 export const STARTUP_RETRY_DELAY_MS = 3_000
+/** A read that timed out is asked once more, and only if it was the first failure. */
+export const TIMEOUT_RETRIES = 1
 
 /**
- * React Query `retry` option: retry only answers that mean "the server is still
- * starting" (a gateway error or a non-JSON success), a few times. A request that
- * reached no server at all (offline) and every real API answer (401, 404, 409,
- * 422, 500 ...) are not retried, so those keep their immediate messages.
+ * React Query `retry` option for queries (reads). Never give it to a mutation: a change
+ * that got no answer may still have been saved, and sending it again could save it twice.
+ *
+ * Two cases are retried, both bounded:
+ * - "the server is still starting" (a gateway error or a non-JSON success), a few times;
+ * - a timeout, once. With the first attempt that is about a minute of waiting, which is
+ *   what the slow-loading notice promises (lib/useSlowNotice.ts).
+ *
+ * A request that reached no server at all (offline) and every real API answer (401, 404,
+ * 409, 422, 500 ...) are not retried, so those keep their immediate messages.
  */
-export function retryWhileStarting(failureCount: number, error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.kind === 'network' &&
-    error.status !== 0 &&
-    failureCount < STARTUP_RETRIES
-  )
+export function retryRead(failureCount: number, error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.kind !== 'network') return false
+  if (error.timedOut) return failureCount < TIMEOUT_RETRIES
+  return error.status !== 0 && failureCount < STARTUP_RETRIES
+}
+
+/** React Query `retryDelay` to go with retryRead: a timeout has waited long enough already. */
+export function retryReadDelay(_failureCount: number, error: unknown): number {
+  return error instanceof ApiError && error.timedOut ? 0 : STARTUP_RETRY_DELAY_MS
 }
 
 export function errorMessage(error: unknown): string {

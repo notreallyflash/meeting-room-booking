@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { ApiError, apiRequest, retryWhileStarting, STARTUP_RETRY_DELAY_MS } from './client'
+import { ApiError, apiRequest, retryRead, retryReadDelay } from './client'
 import type {
   CompleteRegistrationRequest,
   Employee,
@@ -49,9 +49,9 @@ export function useSession() {
       }
     },
     staleTime: Infinity,
-    // A server waking from sleep is retried for a while; every other error is shown at once.
-    retry: retryWhileStarting,
-    retryDelay: STARTUP_RETRY_DELAY_MS,
+    // A server waking from sleep is retried for a while, a timeout once; other errors show at once.
+    retry: retryRead,
+    retryDelay: retryReadDelay,
   })
 }
 
@@ -63,6 +63,7 @@ export function useLogin() {
         method: 'POST',
         body: credentials,
         skipUnauthorizedHandler: true,
+        safeToRepeat: true, // signing in twice saves nothing twice
       }),
     onSuccess: (employee) => {
       // Clear first, so nothing from a previous employee is ever shown to this one.
