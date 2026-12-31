@@ -9,6 +9,22 @@ confirm it.
 It describes the code, not a deployment. Whether a particular server has registration or
 Google Calendar sync switched on depends on its configuration.
 
+> **Integration status (2026-12-31): three behaviours described here are not on the
+> deployed branch yet.** They are in the code of the feature branch
+> `feat/atrium-ux-foundations` at `43a7e51`, and **not** in `deploy/render-neon-brevo`,
+> so the production application does not have them:
+>
+> 1. The `calendar_sync=pending|failed` filter on `GET /admin/bookings`, with the
+>    calendar state marks in Admin → All bookings.
+> 2. Health counting a failed calendar sync only while its booking has not ended.
+> 3. Google refusing the stored credentials: the booking's sync stays pending without
+>    using a retry attempt, and health reports `degraded` until a sync succeeds.
+>
+> In this document they are the `calendar_sync` query parameter of [GET `/admin/bookings`](#get-adminbookings) and the meaning of `"degraded"` under the health endpoint. On the deployed branch that parameter does not exist, and `"degraded"` also follows any failed sync however old, and not a refusal of the credentials. Everything else in this document describes the deployed
+> branch as well. The pull request that added this text changed documentation only: it
+> neither integrates nor deploys that code. **Remove or revise this note in the same
+> change that integrates the feature branch.**
+
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces fit
 together, [DATA_MODEL.md](DATA_MODEL.md) describes the tables behind these endpoints, and
 [REFERENCE.md](REFERENCE.md) has the configuration settings, `curl` walkthroughs and the
